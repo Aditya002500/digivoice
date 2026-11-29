@@ -1,5 +1,11 @@
 # DigiVoice implementation report
 
+## Current voice workflow
+
+The microphone uses browser audio capture and a local Web Worker. Recording stops on request or after 20 seconds. English uses [Whisper Base](https://huggingface.co/onnx-community/whisper-base). Hindi and Hinglish use the [Oriserve Hindi-to-Hinglish model](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Swift) through a pinned [ONNX conversion](https://huggingface.co/Hirecentive-D3l/Whisper-Hindi2Hinglish-Swift-ONNX). Model assets download on first use. Inference runs in the browser, and the user reviews the transcript before it reaches the deterministic retail parser and command log.
+
+The original PRD names Web Speech recognition and Gemini intent classification. The current workflow uses local speech models and the existing catalogue-aware parser. Tests cover speech capture, permission failures, transcript editing, spoken quantities and romanized Hindi catalogue matches. Chrome also passed three audio-to-cart smoke tests using synthesized English, Hindi, and Hinglish played through its virtual microphone. Each created a cart line for two kilograms of Basmati Rice after transcript review. The production deployment and physical microphones still need device testing.
+
 ## Current email workflow
 
 Invoice email now opens a prefilled Gmail draft. The PDF is available for manual attachment, and sending happens in Gmail. Supabase Auth can use Gmail SMTP for confirmation and recovery emails. The earlier SMTP invoice submission results below describe the previous workflow.

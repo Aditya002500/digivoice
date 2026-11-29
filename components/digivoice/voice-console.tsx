@@ -13,20 +13,13 @@ import {
   X,
 } from "lucide-react"
 
-interface Recognition {
-  lang: string
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
-  onerror: ((event: { error: string }) => void) | null
-  onend: (() => void) | null
-  start(): void
-  stop(): void
-  abort(): void
-}
 import ParticleButton from "@/components/kokonutui/particle-button"
 import { LabelChip } from "@/components/digivoice/ui"
 import { describeIntent, detectLanguage, parseCommand } from "@/lib/digivoice/parser"
 import { useDigiVoice } from "@/lib/digivoice/store"
 import { cn } from "@/lib/utils"
+
+import { useVoiceRecorder } from "@/hooks/use-voice-recorder"
 
 const SAMPLE_COMMANDS = [
   "add 2 kg basmati rice",
@@ -65,13 +58,24 @@ export function VoiceConsole({
     notify,
   } = useDigiVoice()
   const [transcript, setTranscript] = React.useState("")
-  const [listening, setListening] = React.useState(false)
-  const recognitionRef = React.useRef<Recognition | null>(null)
   const original = React.useRef("")
-  const [locale, setLocale] = React.useState("en-IN")
+  const [locale, setLocale] = React.useState("en")
   const transcriptId = React.useId()
-  const busy = listening
   const inputRef = React.useRef<HTMLInputElement>(null)
+  const { stage, error, toggle } = useVoiceRecorder(words => {
+    original.current = words
+    setTranscript(words)
+    inputRef.current?.focus()
+  })
+  const listening = stage === "recording"
+  const busy = stage !== "idle"
+  const microphoneLabel = {
+    idle: "Start microphone",
+    requesting: "Waiting for microphone…",
+    recording: "Stop and transcribe",
+    loading: "Loading speech model…",
+    transcribing: "Transcribing…",
+  }[stage]
 
   const language = transcript.trim() ? detectLanguage(transcript) : "English"
   const parsed = React.useMemo(
@@ -92,50 +96,13 @@ export function VoiceConsole({
         inputRef.current?.focus()
         return
       }
-      if (listening) return
+      if (busy) return
       runCommand(raw, value ? raw : original.current || raw)
       original.current = ""
 
     },
-    [notify, runCommand, transcript, listening]
+    [notify, runCommand, transcript, busy]
   )
-
-  React.useEffect(() => () => {
-    const session = recognitionRef.current
-    if (session) {
-      session.onend = session.onerror = session.onresult = null
-      session.abort()
-    }
-  }, [])
-
-  const toggleMicrophone = () => {
-    if (recognitionRef.current) { recognitionRef.current.stop(); return }
-    const browser = window as Window & {
-      SpeechRecognition?: new () => Recognition
-      webkitSpeechRecognition?: new () => Recognition
-    }
-    const Engine = browser.SpeechRecognition ?? browser.webkitSpeechRecognition
-    if (!Engine) {
-      notify("Type here or use keyboard dictation. This browser has no speech recognizer.", "info")
-      inputRef.current?.focus()
-      return
-    }
-    const session = new Engine()
-    session.lang = locale
-    session.onresult = (event) => {
-      const words = Array.from(event.results, result => result[0].transcript).join(" ").trim()
-      original.current = words
-      setTranscript(words)
-      inputRef.current?.focus()
-    }
-    session.onerror = ({ error }) => notify(`Microphone: ${error}. You can type or dictate into the text field.`, "error")
-    session.onend = () => { setListening(false); recognitionRef.current = null }
-    try {
-      session.start()
-      recognitionRef.current = session
-      setListening(true)
-    } catch { notify("Could not start the microphone. Check browser permissions.", "error") }
-  }
 
   const outcome = lastOutcome
   const pending = confirmation
@@ -180,14 +147,33 @@ export function VoiceConsole({
 
       <div className="rounded-[24px] border border-border/70 bg-card/75 p-3 shadow-[0_1px_0_rgba(255,255,255,0.7)_inset]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button type="button" aria-pressed={listening} onClick={toggleMicrophone}
-            className="flex min-h-11 items-center gap-2 rounded-full bg-primary px-4 text-sm text-primary-foreground">
-            <Mic className="size-4" />{listening ? "Stop listening" : "Start microphone"}
+          <button
+            type="button"
+            aria-pressed={listening}
+            disabled={busy && !listening}
+            onClick={() => void toggle(locale === "hi" ? "hi" : "en")}
+            className="flex min-h-11 items-center gap-2 rounded-full bg-primary px-4 text-sm text-primary-foreground disabled:opacity-60"
+          >
+            <Mic className="size-4" />{microphoneLabel}
           </button>
-          <select aria-label="Dictation language" value={locale} disabled={listening} onChange={e => setLocale(e.target.value)} className="rounded-md bg-card p-2 text-xs">
-            <option value="en-IN">English (India)</option><option value="hi-IN">Hindi / Hinglish</option>
+          <select
+            aria-label="Dictation language"
+            value={locale}
+            disabled={busy}
+            onChange={event => setLocale(event.target.value)}
+            className="rounded-md bg-card p-2 text-xs"
+          >
+            <option value="en">English</option>
+            <option value="hi">Hindi / Hinglish</option>
           </select>
         </div>
+        {error && (
+          <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+            <p role="alert">{error}</p>
+            <button type="button" className="underline" onClick={() => inputRef.current?.focus()}>Use keyboard dictation</button>
+          </div>
+        )}
+        {stage === "loading" && <p role="status" className="mt-2 text-xs text-muted-foreground">The first download for this language is about 100 MB and can take a while. The recording stays on your device.</p>}
 
         <div className="relative mt-1">
           <label className="sr-only" htmlFor={transcriptId}>
@@ -227,7 +213,7 @@ export function VoiceConsole({
             {listening ? (
               <>
                 <span className="size-1.5 animate-pulse rounded-full bg-red-500" />
-                Listening…
+                Recording · up to 20 seconds
               </>
             ) : (
               <>

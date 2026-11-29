@@ -132,31 +132,38 @@ for (const width of [390, 850, 1440]) {
 test("microphone transcript can be corrected before running a command", async ({
   page,
 }) => {
-  // Exercise the recognition adapter without sending audio to a browser speech service.
   await page.addInitScript(() => {
-    Object.defineProperty(window, "SpeechRecognition", {
+    // Feed a real MediaRecorder a generated signal, then stand in for the model worker.
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      value: async () => {
+        const context = new AudioContext()
+        const source = context.createOscillator()
+        const audio = context.createMediaStreamDestination()
+        source.connect(audio)
+        source.start()
+        await context.resume()
+        return audio.stream
+      },
+    })
+    Object.defineProperty(window, "Worker", {
       value: class {
-        onresult?: (result: unknown) => void
-        onend?: () => void
-        start() {
-          setTimeout(() => {
-            this.onresult?.({
-              results: [[{ transcript: "new order for Mira" }]],
-            })
-            this.onend?.()
-          }, 10)
+        onmessage?: (event: { data: { kind: string; text: string } }) => void
+        postMessage() {
+          this.onmessage?.({
+            data: { kind: "complete", text: "new order for Mira" },
+          })
         }
-        stop() {
-          this.onend?.()
-        }
-        abort() {
-          this.onend?.()
-        }
+        terminate() {}
       },
     })
   })
   await page.goto("/")
   await page.getByRole("button", { name: "Start microphone" }).click()
+  const stop = page.getByRole("button", { name: "Stop and transcribe" })
+  await expect(stop).toBeVisible()
+  await page.waitForTimeout(1150)
+  await expect(stop).toBeVisible()
+  await stop.click()
   const input = page.getByRole("textbox", { name: "Editable transcript" })
   await expect(input).toHaveValue("new order for Mira")
   await input.fill("new order for Meera")
@@ -255,4 +262,39 @@ test("public demo credentials open a writable sample shop without a hosted sessi
     await page.evaluate(() => localStorage.getItem("digivoice.state.v1"))
   ).toBeNull()
   expect((await page.request.get("/api/workspace")).ok()).toBe(false)
+})
+
+test("one-click test user opens the demo and first visits default to light", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" })
+  await page.goto("/login")
+  await expect(page.locator("html")).toHaveClass(/\blight\b/)
+  await page.getByRole("button", { name: "Sign in with test user" }).click()
+  await expect(page).toHaveURL(/\/demo$/)
+  await expect(
+    page.getByText("Sample records and changes stay in this browser.", {
+      exact: false,
+    })
+  ).toBeVisible()
+  expect((await page.request.get("/api/workspace")).ok()).toBe(false)
+})
+
+test("a denied microphone keeps keyboard dictation available", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      value: async () => {
+        throw new DOMException("Permission denied", "NotAllowedError")
+      },
+    })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: "Start microphone" }).click()
+  await expect(page.getByText(/Microphone permission was denied/)).toBeVisible()
+  await page.getByRole("button", { name: "Use keyboard dictation" }).click()
+  await expect(
+    page.getByRole("textbox", { name: "Editable transcript" })
+  ).toBeFocused()
 })

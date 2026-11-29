@@ -3,7 +3,7 @@ import { cookies } from "next/headers"
 
 export const usesSupabase = () =>
   Boolean(process.env.SUPABASE_URL || process.env.SUPABASE_PUBLISHABLE_KEY)
-export async function authClient() {
+export async function authClient({ readOnly = false } = {}) {
   const jar = await cookies()
   const url = process.env.SUPABASE_URL
   const key = process.env.SUPABASE_PUBLISHABLE_KEY
@@ -13,6 +13,7 @@ export async function authClient() {
     cookies: {
       getAll: () => jar.getAll(),
       setAll: (values) => {
+        if (readOnly) return
         for (const c of values) jar.set(c.name, c.value, c.options)
       },
     },

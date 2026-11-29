@@ -38,6 +38,11 @@ const HINDI_NUMBERS: Record<string, number> = {
   sau: 100,
 }
 
+const ENGLISH_NUMBERS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, half: 0.5,
+}
+
 const UNIT_WORDS: Record<string, Unit> = {
   kg: "kg",
   kgs: "kg",
@@ -80,6 +85,20 @@ const UNIT_WORDS: Record<string, Unit> = {
   gaddi: "bundle",
 }
 
+const ROMANIZED_VARIANTS: Record<string, string> = {
+  chaaval: "chawal",
+  chaval: "chawal",
+  vaasmati: "basmati",
+  vasmati: "basmati",
+  baasmati: "basmati",
+  daalo: "daal",
+}
+
+const spokenNumber = new RegExp(
+  `\\b(${Object.keys(ENGLISH_NUMBERS).join("|")})\\s+(?=(?:${Object.keys(UNIT_WORDS).join("|")})\\b)`,
+  "gi"
+)
+
 const HINDI_WORDS = [
   "karo",
   "kar",
@@ -88,6 +107,9 @@ const HINDI_WORDS = [
   "dal",
   "daal",
   "chawal",
+  "chaaval",
+  "chaval",
+  "daalo",
   "cheeni",
   "chini",
   "doodh",
@@ -173,6 +195,7 @@ function normalize(value: string) {
   return ` ${value
     .toLowerCase()
     .replace(/[’']/g, "")
+    .replace(/\.(?![0-9])/g, " ")
     .replace(/[^a-z0-9\u0900-\u097F@.]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()} `
@@ -461,7 +484,9 @@ export function parseCommand(
     "डालो":"add","जोड़ो":"add","जोड़ें":"add","करो":"karo","हटाओ":"remove","बदलो":"change","वापस":"undo","रद्द":"cancel",
     "ऑर्डर":"order","नया":"naya","के":"ke","लिए":"liye","बिल":"bill","बनाओ":"banao","भेजो":"send","दिखाओ":"show","रुपये":"rupees"
   }
-  raw = raw.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
+  raw = raw.replace(spokenNumber, (match, number: string) => `${ENGLISH_NUMBERS[number.toLowerCase()]} `)
+    .replace(/\b(?:chaaval|chaval|vaasmati|vasmati|baasmati|daalo)\b/gi, word => ROMANIZED_VARIANTS[word.toLowerCase()])
+    .replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
     .replace(/[\u0900-\u097F]+/g, token => words[token] ?? token)
   const text = normalize(raw).trim()
   const entities: Record<string, string | number | boolean | undefined> = {}

@@ -44,11 +44,12 @@ async function mailLink(email, kind) {
     headless: true,
   })
   try {
-    const ctx = await browser.newContext({
+    const contextOptions = {
       viewport: { width: 1440, height: 850 },
       reducedMotion: "reduce",
-    })
-    const page = await ctx.newPage()
+    }
+    let ctx = await browser.newContext(contextOptions)
+    let page = await ctx.newPage()
     page.setDefaultTimeout(9000)
     await ctx.route("https://fonts.**", (r) => r.abort())
     const email = "dv" + Date.now() + "@example.test",
@@ -67,6 +68,7 @@ async function mailLink(email, kind) {
       401
     )
     await page.getByRole("button", { name: "Create account" }).click()
+    await page.getByLabel("Your name").fill("Meera Singh")
     await page.getByLabel("Email", { exact: true }).fill(email)
     await page.getByLabel("Password", { exact: true }).fill(password)
     await page
@@ -79,9 +81,26 @@ async function mailLink(email, kind) {
         throw Error("Signup: " + (await status()) + " " + e.message)
       })
     const confirm = await mailLink(email, "signup")
-    await page.goto(confirm)
+    if (process.env.TEST_CONFIRMATION_FLOW === "token_hash") {
+      const hash = new URL(confirm).searchParams.get("token")
+      assert.ok(hash)
+      await ctx.close()
+      ctx = await browser.newContext(contextOptions)
+      page = await ctx.newPage()
+      page.setDefaultTimeout(9000)
+      const callback = new URL("/auth/callback", origin)
+      callback.search = new URLSearchParams({ token_hash: hash, type: "email" })
+      await page.goto(callback.href)
+    } else {
+      await page.goto(confirm)
+    }
     await page.getByRole("navigation", { name: "Main", exact: true }).waitFor()
-    console.log("PASS real signup, SMTP verification, PKCE, protected routes")
+    await page.getByRole("heading", { name: /^Namaste, Meera ji\./ }).waitFor()
+    await page.goto(new URL("/login", origin).href)
+    await page.waitForURL(origin + "/")
+    console.log(
+      "PASS real signup, email confirmation, dashboard name, and protected routes"
+    )
     const api = async (method, path, body) =>
       page.evaluate(
         async ({ method, path, body }) => {
@@ -174,6 +193,12 @@ async function mailLink(email, kind) {
     await ctx.route("https://mail.google.com/**", (route) =>
       route.fulfill({ body: "Gmail compose test" })
     )
+    const savedDraft = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/workspace") &&
+        response.request().method() === "PUT" &&
+        response.ok()
+    )
     await page
       .getByRole("dialog")
       .getByRole("button", { name: "Open Gmail" })
@@ -182,6 +207,8 @@ async function mailLink(email, kind) {
     assert.equal(fields.get("to"), email)
     assert.ok(fields.get("su").includes(b.number))
     assert.ok(fields.get("body").includes("₹199.50"))
+    await savedDraft
+    w = JSON.parse((await api("GET", "/api/workspace"))[1])
     console.log("PASS Gmail compose fields from the persisted invoice")
     assert.equal(
       (

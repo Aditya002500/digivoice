@@ -1,6 +1,5 @@
 "use client"
 import { demoEmail, demoPassword } from "@/lib/digivoice/demo"
-import Link from "next/link"
 import { useActionState, useState } from "react"
 import ParticleButton from "@/components/kokonutui/particle-button"
 import { authenticate } from "./actions"
@@ -16,6 +15,7 @@ export function LoginForm({
 }) {
   const [mode, setMode] = useState(reset ? "reset" : "login")
   const [email, setEmail] = useState("")
+  const [password, setPassword] = useState("")
   const [message, action, pending] = useActionState(authenticate, "")
   const labels: Record<string, string> = {
     login: "Sign in",
@@ -29,8 +29,8 @@ export function LoginForm({
         <p>DigiVoice</p>
         {accountEnabled && !reset && (
           <p className="text-sm text-muted-foreground">
-            Create an account to set up your own shop, or try the sample shop
-            below.
+            Create an account for your own shop, or use the test user to explore
+            sample data.
           </p>
         )}
         <h1 className="font-display text-2xl">{labels[mode]}</h1>
@@ -49,12 +49,25 @@ export function LoginForm({
               />
             </label>
           )}
+          {mode === "signup" && (
+            <label className="block">
+              Your name
+              <input
+                name="name"
+                autoComplete="name"
+                maxLength={100}
+                className="block w-full rounded-lg border p-2"
+              />
+            </label>
+          )}
           {mode !== "forgot" && (
             <label className="block">
               Password
               <input
                 type="password"
                 name="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
                 autoComplete={
                   mode === "login" ? "current-password" : "new-password"
                 }
@@ -87,6 +100,22 @@ export function LoginForm({
               Continue with Google
             </button>
           )}
+          {mode === "login" && (
+            <button
+              type="submit"
+              formNoValidate
+              disabled={pending}
+              name="mode"
+              value="demo"
+              onClick={() => {
+                setEmail(demoEmail)
+                setPassword(demoPassword)
+              }}
+              className="w-full rounded-lg border p-2"
+            >
+              Sign in with test user
+            </button>
+          )}
         </form>
         <p role="status">{message || error}</p>
         <div className="flex flex-wrap gap-3 text-sm">
@@ -103,20 +132,6 @@ export function LoginForm({
               </button>
             ))}
         </div>
-        {!reset && (
-          <div className="space-y-1 border-t pt-3 text-sm">
-            <Link href="/demo" className="font-semibold text-primary underline">
-              Try the demo shop
-            </Link>
-            <p className="text-muted-foreground">Public demo login</p>
-            <p>
-              Email <code>{demoEmail}</code>
-            </p>
-            <p>
-              Password <code>{demoPassword}</code>
-            </p>
-          </div>
-        )}
       </section>
     </main>
   )

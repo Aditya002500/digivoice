@@ -7,9 +7,10 @@ export async function authenticate(_: string, form: FormData) {
   const mode = form.get("mode")
   const email = String(form.get("email") ?? "").trim()
   const password = String(form.get("password") ?? "")
+  if (mode === "demo") redirect("/demo")
   if (mode === "login" && email.toLowerCase() === demoEmail) {
     if (password === demoPassword) redirect("/demo")
-    return "Enter the demo password shown below."
+    return "Enter the demo password or select Sign in with test user."
   }
   let destination = "/"
   try {
@@ -46,7 +47,14 @@ export async function authenticate(_: string, form: FormData) {
         const { data, error } = await client.auth.signUp({
           email,
           password,
-          options: { emailRedirectTo: callback },
+          options: {
+            emailRedirectTo: callback,
+            data: {
+              full_name: String(form.get("name") ?? "")
+                .trim()
+                .slice(0, 100),
+            },
+          },
         })
         if (error) return error.message
         if (!data.session)

@@ -11,11 +11,11 @@ npm ci
 npm run dev
 ```
 
-Open the localhost URL printed by Next.js. With empty environment settings, the app opens a sample kirana shop. Records persist in that browser profile. Clearing site data removes them. The microphone uses browser speech recognition where available. Typing, keyboard dictation and Wispr Flow use the same editable command field. Speech recognition may use the browser vendor's service. DigiVoice does not record audio.
+Open the localhost URL printed by Next.js. With empty environment settings, the app opens a sample kirana shop. Records persist in that browser profile. Clearing site data removes them. Choose a language, click **Start microphone**, speak a short command, then click **Stop and transcribe**. The recorder stops automatically after 20 seconds. DigiVoice downloads an on-device speech model the first time you use a language. English uses Whisper Base, and Hindi/Hinglish uses Oriserve’s fine-tuned Whisper model, which writes Hindi in Latin script. Each first download is about 100 MB and needs internet access. Recordings remain on the device and are discarded after processing. Review the editable transcript and select **Run command**. Keyboard dictation, typing and Wispr Flow use the same field.
 
 ## Public demo
 
-Open `/demo` or enter `demo@digivoice.example` with password `DigiVoiceDemo2026!` on the sign-in page. The demo loads sample records in a separate browser workspace. It works before Supabase is configured and gives visitors their own copy of the sample shop.
+Click **Sign in with test user** on the sign-in page, open `/demo`, or enter `demo@digivoice.example` with password `DigiVoiceDemo2026!` on the sign-in page. The demo loads sample records in a separate browser workspace. It works before Supabase is configured and gives visitors their own copy of the sample shop.
 
 ## Deploy on Vercel
 
@@ -30,7 +30,7 @@ For Supabase sign-in and shared records, apply the [shop migration](supabase/mig
 | `SUPABASE_PUBLISHABLE_KEY` | The project publishable key. |
 | `DATABASE_URL` | A TLS-enabled PostgreSQL URL for the same project. Use the transaction pooler for serverless deployments. The server login must be able to switch to the `authenticated` role. |
 
-In Supabase Auth, enable Email and Google. Under URL Configuration, set **Site URL** to `APP_URL`, then allow `APP_URL/auth/callback` and `APP_URL/auth/callback?recovery=1`. Add equivalent localhost URLs only for environments you test. Keep the confirmation and reset templates using the Supabase confirmation URL for the PKCE flow. Open those links in the browser that started the request.
+In Supabase Auth, enable Email and Google. Under URL Configuration, set **Site URL** to `APP_URL`, then allow `APP_URL/auth/callback` and `APP_URL/auth/callback?recovery=1`. Add equivalent localhost URLs only for environments you test. The default Supabase email links use PKCE and need the browser that started the request. The callback also supports token-hash email links, which work when the user opens their mail in another browser.
 
 In Google Cloud, create a Web OAuth client. Add your Supabase project's `https://<project-ref>.supabase.co/auth/v1/callback` as an authorized redirect URI. Add the client ID and secret in the Supabase Google provider settings. If the consent screen is in testing mode, add the addresses you will use for verification. For local verification with the hosted Supabase project, use `APP_URL=http://localhost:3000` in `.env.local` and allow `http://localhost:3000/auth/callback` and `http://localhost:3000/auth/callback?recovery=1` in Supabase.
 
@@ -43,6 +43,16 @@ Existing Basic Auth deployments can still use `DATABASE_URL` and `DIGIVOICE_OWNE
 - In Supabase **Authentication → Sign In / Providers**, enable **Allow new users to sign up** and keep email confirmation enabled. Configure Gmail SMTP in Supabase for confirmation and password reset emails to public addresses.
 - For public Google sign-in, configure your production OAuth project as **External** and **In production** in Google Auth Platform → **Audience**. Complete the **Branding** setup and use the production app origin and Supabase callback. The production client allows Google accounts to sign in without adding them as test users.
 - If sign-in succeeds but Shop storage reports a credentials error, replace the database password placeholder in `DATABASE_URL` with the actual Supabase PostgreSQL password and restart the app or redeploy. Use the full Transaction pooler URL from **Connect**. URL-encode reserved characters in the password portion.
+
+### Confirm signup from another browser
+
+In Supabase **Authentication → Email Templates → Confirm signup**, set the button link to:
+
+```html
+<a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&amp;type=email">Confirm email address</a>
+```
+
+DigiVoice passes `/auth/callback` as the signup redirect. The app verifies the token, saves the session, and takes the user to the dashboard. Use a newly requested confirmation email after changing the template. The existing Google and password recovery links can keep using PKCE.
 
 ### Docker
 
@@ -94,4 +104,4 @@ npm run test:e2e
 
 The browser suite launches its own production server in local-demo mode. Set `CHROME_EXECUTABLE` to an existing Chrome executable to use that installation. The suite covers cart changes and undo, finalization, invoice idempotency, PDF downloads and Gmail compose fields, reload persistence, and navigation and scrolling at three viewport widths. Run `npm run start` to serve a completed build.
 
-The hosted test uses a disposable local Supabase Auth service, PostgreSQL with the migration applied, and an SMTP sink that writes incoming messages as `.eml` files. Point `TEST_APP_URL` at the loopback app and set `TEST_MAIL_DIR` to the sink directory, then run `npm run test:hosted`. Run `tests/sql/owner-isolation.sql` against the disposable migrated database to verify tenant boundaries. See the [implementation and test report](IMPLEMENTATION.md) for results.
+The hosted test uses a disposable local Supabase Auth service, PostgreSQL with the migration applied, and an SMTP sink that writes incoming messages as `.eml` files. Point `TEST_APP_URL` at the loopback app and set `TEST_MAIL_DIR` to the sink directory, then run `npm run test:hosted`. Set `TEST_CONFIRMATION_FLOW=token_hash` to open the confirmation link in a fresh browser context. Run `tests/sql/owner-isolation.sql` against the disposable migrated database to verify tenant boundaries. See the [implementation and test report](IMPLEMENTATION.md) for results.

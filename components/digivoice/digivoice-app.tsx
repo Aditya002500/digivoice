@@ -63,7 +63,7 @@ const TITLES: Record<AppView, string> = {
   settings: "Settings",
 }
 
-export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolean }) {
+export function DigiVoiceApp({ authenticated = false, accountName, accountEmail }: { authenticated?: boolean; accountName?: string; accountEmail?: string }) {
   const {
     hydrated,
     state,
@@ -304,8 +304,8 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
                   accounts={[
                     {
                       id: "owner",
-                      name: state.shop.ownerName,
-                      email: state.shop.email,
+                      name: accountName || state.shop.ownerName,
+                      email: accountEmail || state.shop.email,
                       plan: "Owner",
                     },
                   ]}
@@ -382,7 +382,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
                   </div>
                 </div>
 
-                {view === "dashboard" ? <DashboardView /> : null}
+                {view === "dashboard" ? <DashboardView accountName={accountName} /> : null}
                 {view === "counter" ? <CounterView /> : null}
                 {view === "queue" ? <QueueView /> : null}
                 {view === "catalogue" ? <CatalogueView /> : null}

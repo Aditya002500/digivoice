@@ -33,6 +33,27 @@ test("English, Hindi and Hinglish use the same catalogue and units", () => {
   assert.equal(parse("add -2 kg sugar").intent, "NEEDS_CLARIFICATION")
   assert.equal(parse("").intent, "NEEDS_CLARIFICATION")
 })
+test("spoken quantities and sentence punctuation reach the retail parser", () => {
+  const result = parseCommand(
+    "Add two kilograms of basmati rice.",
+    createSeedState()
+  )
+  assert.equal(result.intent, "ADD_ITEM")
+  assert.equal(result.productId, "p-basmati")
+  assert.equal(result.quantity, 2)
+  assert.equal(result.unit, "kg")
+})
+
+test("romanized Hindi variants from speech resolve to catalogue aliases", () => {
+  const result = parseCommand(
+    "Graahak ke order mein do kilogram vaasmati chaaval daalo.",
+    createSeedState()
+  )
+  assert.equal(result.intent, "ADD_ITEM")
+  assert.equal(result.productId, "p-basmati")
+  assert.equal(result.quantity, 2)
+})
+
 test("cart switching, named priority and queries resolve their intended targets", () => {
   assert.equal(parse("switch to Sunita").orderId, "ord-sunita")
   assert.equal(parse("mark Imran urgent").orderId, "ord-imran")

@@ -62,7 +62,7 @@ const CHART_COLORS = [
   { stroke: "stroke-zinc-400 dark:stroke-zinc-500", dot: "bg-zinc-400 dark:bg-zinc-500" },
 ]
 
-export default function DashboardView() {
+export default function DashboardView({ accountName }: { accountName?: string }) {
   const {
     state,
     activeCarts,
@@ -241,7 +241,7 @@ export default function DashboardView() {
               </span>
             </div>
             <h2 className="mt-3 font-display text-[30px] leading-[1.08] tracking-tight sm:text-[36px]">
-              Namaste, {state.shop.ownerName.split(" ")[0]} ji.
+              Namaste, {(accountName || state.shop.ownerName).split(/\s+/)[0]} ji.
               <span className="block text-primary-text/80">The counter is listening.</span>
             </h2>
             <p className="mt-2 max-w-xl text-muted-foreground text-sm leading-relaxed">
