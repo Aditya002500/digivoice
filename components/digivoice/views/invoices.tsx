@@ -5,6 +5,7 @@ import { createPortal } from "react-dom"
 import {
   CheckCheck,
   Clock3,
+  Download,
   FileText,
   Mail,
   MailCheck,
@@ -76,6 +77,7 @@ export default function InvoicesView() {
   const [query, setQuery] = React.useState("")
   const [filter, setFilter] = React.useState<InvoiceFilter>("all")
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
+  const [exporting, setExporting] = React.useState<"single" | "bulk" | null>(null)
   const readyOrders = state.orders.filter(
     (order) => order.status === "READY" && !order.invoiceId
   )
@@ -113,6 +115,21 @@ export default function InvoicesView() {
 
   const selected = filtered.find((invoice) => invoice.id === selectedId) ?? filtered[0]
 
+  async function downloadInvoices(kind: "single" | "bulk") {
+    const invoices = kind === "single" && selected ? [selected] : filtered
+    if (!invoices.length || exporting) return
+
+    setExporting(kind)
+    try {
+      const pdf = await invoicePdf(invoices, state.shop)
+      pdf.save(kind === "single" ? `${invoices[0].number}.pdf` : "digivoice-invoices.pdf")
+    } catch {
+      notify("Could not create the PDF. Use Print this invoice to save a copy.", "error")
+    } finally {
+      setExporting(null)
+    }
+  }
+
   return (
     <div className="space-y-4">
       <SectionHeader
@@ -123,13 +140,16 @@ export default function InvoicesView() {
               Counter
             </ActionButton>
             {selected ? (
-              <ActionButton onClick={async () => {
-                try { (await invoicePdf(selected, state.shop)).save(selected.number + ".pdf") }
-                catch { notify("Could not create the PDF. Use Print this invoice to save a copy.", "error") }
-              }} size="sm">
-                <Printer className="size-3.5" />
-                Download PDF
-              </ActionButton>
+              <>
+                <ActionButton disabled={exporting !== null} onClick={() => void downloadInvoices("bulk")} size="sm" tone="secondary">
+                  <Download className="size-3.5" />
+                  {exporting === "bulk" ? "Preparing invoices…" : `Download all (${filtered.length})`}
+                </ActionButton>
+                <ActionButton disabled={exporting !== null} onClick={() => void downloadInvoices("single")} size="sm">
+                  <Download className="size-3.5" />
+                  {exporting === "single" ? "Preparing invoice…" : "Download PDF"}
+                </ActionButton>
+              </>
             ) : null}
           </div>
         }

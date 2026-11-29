@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-Open the localhost URL printed by Next.js. With empty environment settings, the app opens a sample kirana shop. Records persist in that browser profile. Clearing site data removes them. Choose a language, click **Start microphone**, speak a short command, then click **Stop and transcribe**. The recorder stops automatically after 20 seconds. DigiVoice downloads an on-device speech model the first time you use a language. English uses Whisper Base, and Hindi/Hinglish uses Oriserve’s fine-tuned Whisper model, which writes Hindi in Latin script. Each first download is about 100 MB and needs internet access. Recordings remain on the device and are discarded after processing. Review the editable transcript and select **Run command**. Keyboard dictation, typing and Wispr Flow use the same field.
+Open the localhost URL printed by Next.js. With empty environment settings, the app opens a sample kirana shop. Records persist in that browser profile. Clearing site data removes them. Open the Voice Console with the microphone button. Choose a language, click **Start microphone**, speak a short command, then click **Stop and transcribe**. The recorder stops automatically after 20 seconds. DigiVoice downloads an on-device speech model the first time you use a language. English uses Whisper Base, and Hindi/Hinglish uses Oriserve’s fine-tuned Whisper model, which writes Hindi in Latin script. Each first download is about 100 MB and needs internet access. Recordings remain on the device and are discarded after processing. Review the editable transcript and select **Run command**. Keyboard dictation, typing and Wispr Flow use the same field.
 
 ## Public demo
 
@@ -88,7 +88,7 @@ For signup confirmation and password reset email, enable 2-Step Verification on 
 - The browser parses commands with deterministic rules, catalogue names and aliases. Unit conversions, line discounts, tax and totals use the billing module. The parser supports structured retail commands and common variations. It uses no LLM API.
 - Browser-local mode uses localStorage. The hosted app uses PostgreSQL JSONB for the workspace and a separate mail table for durable send deduplication. It calculates sales answers from the loaded ledger. Supabase mode associates each workspace with an Auth user and applies owner-based row-level security.
 - `GET /api/workspace` returns the current revision and snapshot. `PUT /api/workspace` accepts the expected revision and snapshot, and returns HTTP 409 for a stale write.
-- The browser generates PDF files locally. Invoices snapshot the shop identity, items, prices and tax. Older browser records without a historical shop snapshot use the earliest available shop details.
+- **Download PDF** exports the selected invoice as an A4 PDF. **Download all** combines the invoices matching the current search and email filter into one PDF and starts each invoice on a new page. The browser generates these files locally. Invoices snapshot the shop identity, items, prices and tax. Older browser records without a historical shop snapshot use the earliest available shop details.
 
 - Order queue includes a private delivery panel. It creates one persisted tracking number per finalized order and records valid transitions with database timestamps. Looking up a tracking number requires access to the owner's shop.
 

@@ -27,7 +27,7 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 
-export type IslandTaskStatus = "running" | "done" | "error";
+export type IslandTaskStatus = "running" | "done" | "error" | "idle";
 
 export interface IslandTask {
   id: string;
@@ -128,6 +128,14 @@ function TaskIcon({ task }: { task: IslandTask }) {
           strokeWidth="1.75"
         />
         <circle cx="8" cy="11.25" fill="currentColor" r="1" />
+      </svg>
+    );
+  }
+  if (task.status === "idle") {
+    return (
+      <svg aria-hidden="true" className="size-4 shrink-0 text-zinc-400" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity="0.5" />
+        <path d="M5.5 8h5" stroke="currentColor" strokeLinecap="round" />
       </svg>
     );
   }

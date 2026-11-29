@@ -204,6 +204,13 @@ export default function DashboardView({ accountName }: { accountName?: string })
   ].filter(Boolean) as StackNotification[]
 
   const islandTasks: IslandTask[] = [
+    ...state.voiceLogs.slice(0, 2).reverse().map<IslandTask>((log) => ({
+      id: log.id,
+      label: log.raw,
+      detail: log.result,
+      status: log.status === "SUCCESS" ? "done" : log.status === "ERROR" && log.raw !== "cancel" ? "error" : "idle",
+      action: { label: "View log", onClick: () => setView("insights") },
+    })),
     {
       id: "queue-live",
       label: `${pendingCount} carts in the queue`,
@@ -212,13 +219,6 @@ export default function DashboardView({ accountName }: { accountName?: string })
       progress: Math.min(1, pendingCount / 5),
       action: { label: "Open queue", onClick: () => setView("queue") },
     },
-    ...state.voiceLogs.slice(0, 2).map<IslandTask>((log) => ({
-      id: log.id,
-      label: log.raw,
-      detail: log.result,
-      status: log.status === "SUCCESS" ? "done" : "error",
-      action: { label: "View log", onClick: () => setView("insights") },
-    })),
   ]
 
   return (
@@ -597,7 +597,7 @@ export default function DashboardView({ accountName }: { accountName?: string })
                     </span>
                   </span>
                   <span className="shrink-0 text-[9px] text-muted-foreground uppercase">
-                    {log.language}
+                    {log.status === "CANCELLED" || (log.status === "ERROR" && log.raw === "cancel") ? "Cancelled" : log.language}
                   </span>
                 </li>
               ))}

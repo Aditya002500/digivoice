@@ -74,27 +74,17 @@ export function DigiVoiceApp({ authenticated = false, accountName, accountEmail 
     pendingCount,
     confirmation,
     confirmAction,
-    clearConfirmation,
     notice,
     dismissNotice,
     shared,
     notify,
   } = useDigiVoice()
   const { theme, setTheme } = useTheme()
-  const [voiceOpen, setVoiceOpen] = React.useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia("(min-width: 1280px)").matches
-  )
+  const [voiceOpen, setVoiceOpen] = React.useState(false)
   const [moreOpen, setMoreOpen] = React.useState(false)
   const voiceRef = React.useRef<HTMLElement>(null)
-  const voiceScrollReady = React.useRef(false)
 
   React.useEffect(() => {
-    if (!voiceScrollReady.current) {
-      voiceScrollReady.current = true
-      return
-    }
     if (voiceOpen && !window.matchMedia("(min-width: 1024px)").matches) {
       voiceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
     }
@@ -103,14 +93,17 @@ export function DigiVoiceApp({ authenticated = false, accountName, accountEmail 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setVoiceOpen(false)
-        setMoreOpen(false)
-        if (confirmation) clearConfirmation()
+        if (confirmation) {
+          void confirmAction(false)
+        } else {
+          setVoiceOpen(false)
+          setMoreOpen(false)
+        }
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [clearConfirmation, confirmation])
+  }, [confirmAction, confirmation])
 
   React.useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" })
@@ -286,7 +279,8 @@ export function DigiVoiceApp({ authenticated = false, accountName, accountEmail 
                 <button
                   aria-expanded={voiceOpen}
                   aria-label="Toggle voice console"
-                  className="flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground xl:hidden"
+                  aria-controls="voice-console"
+                  className="flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground"
                   onClick={() => setVoiceOpen((open) => !open)}
                   type="button"
                 >
@@ -394,6 +388,7 @@ export function DigiVoiceApp({ authenticated = false, accountName, accountEmail 
               {voiceOpen ? (
                 <section
                   aria-label="Voice console"
+                  id="voice-console"
                   className="panel order-first w-full shrink-0 scroll-mt-28 p-4 lg:order-last lg:sticky lg:top-28 lg:max-h-[calc(100svh-8rem)] lg:w-[340px] lg:overflow-y-auto xl:w-[380px]"
                   ref={voiceRef}
                 >

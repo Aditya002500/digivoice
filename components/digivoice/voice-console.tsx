@@ -54,7 +54,6 @@ export function VoiceConsole({
     lastOutcome,
     confirmation,
     confirmAction,
-    clearConfirmation,
     notify,
   } = useDigiVoice()
   const [transcript, setTranscript] = React.useState("")
@@ -398,52 +397,49 @@ export function VoiceConsole({
           </span>
         </div>
         <ol className="space-y-1.5">
-          {recent.map((log) => (
-            <li
-              className="rounded-xl border border-border/60 bg-card/55 px-2.5 py-2"
-              key={log.id}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-medium text-[11px]">{log.raw}</span>
-                <span
-                  className={cn(
-                    "shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide",
-                    log.status === "SUCCESS"
-                      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                      : log.status === "CLARIFICATION"
-                        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
-                        : log.status === "AWAITING_CONFIRMATION"
-                          ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                          : "bg-red-500/12 text-red-700 dark:text-red-300"
-                  )}
-                >
-                  {log.status === "AWAITING_CONFIRMATION"
-                    ? "confirm"
-                    : log.status === "CLARIFICATION"
-                      ? "clarify"
-                      : log.status.toLowerCase()}
-                </span>
-              </div>
-              <p className="mt-0.5 line-clamp-2 text-[10px] text-muted-foreground">
-                {log.result}
-              </p>
-            </li>
-          ))}
+          {recent.map((log) => {
+            const cancelled =
+              log.status === "CANCELLED" ||
+              (log.status === "ERROR" && log.raw === "cancel" && log.result.startsWith("Action cancelled."))
+            return (
+              <li
+                className="rounded-xl border border-border/60 bg-card/55 px-2.5 py-2"
+                key={log.id}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-[11px]">{log.raw}</span>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide",
+                      log.status === "SUCCESS"
+                        ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                        : log.status === "CLARIFICATION"
+                          ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                          : log.status === "AWAITING_CONFIRMATION"
+                            ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                            : cancelled
+                              ? "bg-muted text-muted-foreground"
+                              : "bg-red-500/12 text-red-700 dark:text-red-300"
+                    )}
+                  >
+                    {cancelled
+                      ? "Cancelled"
+                      : log.status === "AWAITING_CONFIRMATION"
+                        ? "confirm"
+                        : log.status === "CLARIFICATION"
+                          ? "clarify"
+                          : log.status.toLowerCase()}
+                  </span>
+                </div>
+                <p className="mt-0.5 line-clamp-2 text-[10px] text-muted-foreground">
+                  {log.result}
+                </p>
+              </li>
+            )
+          })}
         </ol>
       </div>
 
-      {pending ? (
-        <button
-          className="sr-only"
-          onClick={(event) => {
-            event.preventDefault()
-            clearConfirmation()
-          }}
-          type="button"
-        >
-          dismiss
-        </button>
-      ) : null}
     </div>
   )
 }

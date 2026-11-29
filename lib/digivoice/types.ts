@@ -182,7 +182,7 @@ export interface VoiceCommandLog {
   language: Language
   intent: Intent
   entities: Record<string, string | number | boolean | undefined>
-  status: "SUCCESS" | "ERROR" | "AWAITING_CONFIRMATION" | "CLARIFICATION"
+  status: "SUCCESS" | "ERROR" | "CANCELLED" | "AWAITING_CONFIRMATION" | "CLARIFICATION"
   result: string
   error?: string
   confidence: number

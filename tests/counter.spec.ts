@@ -1,11 +1,16 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import { readFile } from "node:fs/promises"
 import type { AppState } from "../lib/digivoice/types"
+
+async function openVoiceConsole(page: Page) {
+  await page.getByRole("button", { name: "Toggle voice console" }).click()
+}
 
 test("cart corrections, confirmation, PDF and Gmail draft survive reload", async ({
   page,
 }) => {
   await page.goto("/")
+  await openVoiceConsole(page)
   const input = page.getByRole("textbox", { name: "Editable transcript" })
   async function command(text: string) {
     await input.fill(text)
@@ -36,6 +41,11 @@ test("cart corrections, confirmation, PDF and Gmail draft survive reload", async
   ).toHaveLength(0)
   await command("undo")
   await command("finalize order")
+  await page.getByRole("dialog").getByRole("button", { name: "Not now" }).click()
+  await expect(page.getByRole("region", { name: "Voice console" }).getByText("Cancelled", { exact: true })).toBeVisible()
+  expect((await state()).voiceLogs[0]).toMatchObject({ raw: "finalize order", status: "CANCELLED" })
+  expect((await state()).orders.find((order) => order.id === cart.id)?.status).not.toBe("READY")
+  await command("finalize order")
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Mark ready" })
@@ -52,11 +62,29 @@ test("cart corrections, confirmation, PDF and Gmail draft survive reload", async
     .getByRole("navigation", { name: "Main" })
     .getByRole("button", { name: "Invoices" })
     .click()
-  const pdf = page.waitForEvent("download")
-  await page.getByRole("button", { name: "Download PDF" }).click()
-  expect(
-    (await readFile((await (await pdf).path())!)).subarray(0, 5).toString()
-  ).toBe("%PDF-")
+  async function download(buttonName: string) {
+    const event = page.waitForEvent("download")
+    await page.getByRole("button", { name: buttonName, exact: true }).click()
+    const file = await event
+    const contents = (await readFile((await file.path())!)).toString("latin1")
+    expect(contents.slice(0, 5)).toBe("%PDF-")
+    return { name: file.suggestedFilename(), contents }
+  }
+
+  const issued = data.invoices.find((invoice) => invoice.orderId === cart.id)!
+  const single = await download("Download PDF")
+  expect(single.name).toBe(`${issued.number}.pdf`)
+  expect(single.contents).toMatch(/\/Count 1\b/)
+
+  const bulk = await download(`Download all (${data.invoices.length})`)
+  expect(bulk.name).toBe("digivoice-invoices.pdf")
+  expect(bulk.contents).toMatch(new RegExp(`/Count ${data.invoices.length}\\b`))
+
+  const search = page.getByRole("textbox", { name: "Search invoices" })
+  await search.fill(issued.number)
+  expect((await download("Download all (1)")).contents).toMatch(/\/Count 1\b/)
+  await search.clear()
+
   await page
     .getByRole("textbox", { name: "Customer email" })
     .fill("meera@example.test")
@@ -84,6 +112,8 @@ test("cart corrections, confirmation, PDF and Gmail draft survive reload", async
     (await state()).invoices.find((i) => i.orderId === cart.id)?.emailStatus
   ).toBe("NOT_SENT")
   await page.reload()
+  await expect(input).toBeHidden()
+  await openVoiceConsole(page)
   await expect(input).toBeVisible()
   expect(
     (await state()).orders.find((order) => order.id === cart.id)?.status
@@ -158,6 +188,7 @@ test("microphone transcript can be corrected before running a command", async ({
     })
   })
   await page.goto("/")
+  await openVoiceConsole(page)
   await page.getByRole("button", { name: "Start microphone" }).click()
   const stop = page.getByRole("button", { name: "Stop and transcribe" })
   await expect(stop).toBeVisible()
@@ -180,6 +211,7 @@ test("ambiguous products and missing prices leave the cart unchanged", async ({
   page,
 }) => {
   await page.goto("/")
+  await openVoiceConsole(page)
   const input = page.getByRole("textbox", { name: "Editable transcript" })
   const state = () =>
     page.evaluate<AppState>(
@@ -243,6 +275,7 @@ test("public demo credentials open a writable sample shop without a hosted sessi
       exact: false,
     })
   ).toBeVisible()
+  await openVoiceConsole(page)
   const input = page.getByRole("textbox", { name: "Editable transcript" })
   await input.fill("new order for Demo Buyer")
   await input.press("Enter")
@@ -291,6 +324,7 @@ test("a denied microphone keeps keyboard dictation available", async ({
     })
   })
   await page.goto("/")
+  await openVoiceConsole(page)
   await page.getByRole("button", { name: "Start microphone" }).click()
   await expect(page.getByText(/Microphone permission was denied/)).toBeVisible()
   await page.getByRole("button", { name: "Use keyboard dictation" }).click()

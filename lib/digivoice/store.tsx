@@ -215,7 +215,6 @@ interface DigiVoiceContextValue {
   view: AppView
   setView: (view: AppView) => void
   confirmation: ConfirmationRequest | null
-  clearConfirmation: () => void
   lastOutcome: CommandOutcome | null
   notice: AppNotice | null
   notify: (message: string, tone?: NoticeTone) => void
@@ -1549,7 +1548,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
             : "ERROR"
 
       const log: VoiceCommandLog = {
-        id: uid("vc"),
+        id: outcome.confirmation?.id ?? uid("vc"),
         raw: original ?? raw,
         edited: raw,
         language: parsed.language,
@@ -1654,23 +1653,27 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
         }
       }
 
+      const current = stateRef.current
+      const originalLog = current.voiceLogs.find((log) => log.id === pending.id)
       const log: VoiceCommandLog = {
-        id: uid("vc"),
-        raw: approved ? "confirm" : "cancel",
-        language: "English",
-        intent: outcome.intent,
-        entities: { action: pending.action },
-        status: outcome.ok ? "SUCCESS" : "ERROR",
+        ...(originalLog ?? {
+          id: uid("vc"),
+          raw: approved ? "confirm" : "cancel",
+          language: "English",
+          intent: outcome.intent,
+          entities: { action: pending.action },
+          confidence: 1,
+          at: now,
+          orderId: outcome.orderId,
+        }),
+        status: !approved ? "CANCELLED" : outcome.ok ? "SUCCESS" : "ERROR",
         result: outcome.reply,
-        error: outcome.ok ? undefined : outcome.reply,
-        confidence: 1,
-        at: now,
-        orderId: outcome.orderId,
+        error: approved && !outcome.ok ? outcome.reply : undefined,
       }
 
       commit({
-        ...stateRef.current,
-        voiceLogs: [log, ...stateRef.current.voiceLogs],
+        ...current,
+        voiceLogs: [log, ...current.voiceLogs.filter((entry) => entry.id !== log.id)],
       })
       setLastOutcome(outcome)
       setConfirmation(null)
@@ -1919,7 +1922,6 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       view,
       setView,
       confirmation,
-      clearConfirmation: () => setConfirmation(null),
       lastOutcome,
       notice,
       notify,

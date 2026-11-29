@@ -108,7 +108,7 @@ export default function QueueView() {
         }
         description="Every open cart, sorted by urgency and then by how long the customer has waited."
         eyebrow="Priority queue"
-        title="The counter line"
+        title="Order queue"
       />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
