@@ -171,26 +171,55 @@ async function mailLink(email, kind) {
     assert.ok(fields.get("su").includes(b.number))
     assert.ok(fields.get("body").includes("₹199.50"))
     console.log("PASS Gmail compose fields from the persisted invoice")
-    assert.equal(
-      (
-        await api("PUT", "/api/workspace", {
-          revision: w.revision,
-          owner: "different-user",
-          snapshot: w.snapshot,
-        })
-      )[0],
-      409
-    )
-    const dirty = structuredClone(w.snapshot)
-    dirty.invoices[0].totalPaise++
-    const rev = (
-      await api("PUT", "/api/workspace", {
-        revision: w.revision,
-        snapshot: dirty,
-        owner: w.owner,
+    // Stop browser autosaves before probing exact optimistic-write revisions.
+    // Closing pages preserves this context's authenticated request cookie jar.
+    await Promise.all(ctx.pages().map((openPage) => openPage.close()))
+    const currentWorkspace = async () => {
+      const response = await ctx.request.get(origin + "/api/workspace")
+      assert.equal(response.status(), 200)
+      return response.json()
+    }
+    const putWorkspace = async (data) => {
+      const response = await ctx.request.put(origin + "/api/workspace", {
+        data,
+        headers: { Origin: origin },
       })
-    )[0]
-    assert.equal(rev, 422)
+      return [response.status(), await response.text()]
+    }
+    const current = await currentWorkspace()
+    assert.ok(current.revision > 0)
+    const [wrongOwner, wrongOwnerReason] = await putWorkspace({
+      revision: current.revision,
+      owner: "different-user",
+      snapshot: current.snapshot,
+    })
+    assert.equal(wrongOwner, 409)
+    assert.match(wrongOwnerReason, /Account changed/i)
+    const [stale, staleReason] = await putWorkspace({
+      revision: current.revision - 1,
+      owner: current.owner,
+      snapshot: current.snapshot,
+    })
+    assert.equal(stale, 409)
+    assert.match(staleReason, /Another device saved/i)
+    const freshReview = await currentWorkspace()
+    const dirty = structuredClone(freshReview.snapshot)
+    const invoiceToAlter = dirty.invoices.find((line) => line.id === b.id)
+    assert.ok(invoiceToAlter)
+    invoiceToAlter.totalPaise++
+    const [tamper] = await putWorkspace({
+      revision: freshReview.revision,
+      snapshot: dirty,
+      owner: freshReview.owner,
+    })
+    assert.equal(tamper, 422)
+    const unmodified = await currentWorkspace()
+    assert.equal(unmodified.revision, freshReview.revision)
+    assert.equal(
+      unmodified.snapshot.invoices.find((line) => line.id === b.id)?.totalPaise,
+      19950
+    )
+    console.log("PASS wrong owner, stale revision, and altered invoice rejection")
     // Separate cookie jars exercise login and recovery for the same real local account.
     const next = await browser.newContext()
     const p = await next.newPage()
@@ -221,11 +250,57 @@ async function mailLink(email, kind) {
     console.log(
       "PASS reset email, recovery callback, password update, invalid and valid password login"
     )
-    const drop = pp.locator('button[aria-haspopup="menu"]').last()
+    await pp.close()
+    const actionApi = (body) =>
+      fresh.request.post(origin + "/api/digi-ai/action", {
+        data: body,
+        headers: { Origin: origin },
+      })
+    const readFresh = async () => {
+      const response = await fresh.request.get(origin + "/api/workspace")
+      assert.equal(response.status(), 200, "Authenticated action workspace read")
+      return response.json()
+    }
+    const review = await readFresh()
+    const title = "Hosted fixture priority " + randomUUID()
+    const action = {
+      tool: "add_priority_item",
+      arguments: { title, priority: "HIGH" },
+      expectedRevision: review.revision,
+      expectedOwner: review.owner,
+      confirmed: true,
+    }
+    const unconfirmed = await actionApi({ ...action, confirmed: false })
+    assert.equal(unconfirmed.status(), 400)
+    assert.equal((await unconfirmed.json()).code, "confirmation_required")
+    const savedAction = await actionApi(action)
+    assert.equal(savedAction.status(), 200)
+    assert.equal((await savedAction.json()).revision, review.revision + 1)
+    const replay = await actionApi(action)
+    assert.equal(replay.status(), 409)
+    assert.equal((await replay.json()).code, "revision_conflict")
+    const rejectedTitle = "Hosted fixture wrong owner " + randomUUID()
+    const wrongActionOwner = await actionApi({
+      ...action,
+      expectedOwner: "different-user",
+      expectedRevision: review.revision + 1,
+      arguments: { title: rejectedTitle, priority: "HIGH" },
+    })
+    assert.equal(wrongActionOwner.status(), 409)
+    assert.equal((await wrongActionOwner.json()).code, "revision_conflict")
+    const after = await readFresh()
+    assert.equal(after.revision, review.revision + 1)
+    assert.equal(after.snapshot.tasks.filter((task) => task.title === title).length, 1)
+    assert.ok(!after.snapshot.tasks.some((task) => task.title === rejectedTitle))
+    console.log("PASS confirmed Digi AI write once; replay and changed owner rejected")
+    const logoutPage = await fresh.newPage()
+    await logoutPage.goto(origin)
+    await logoutPage.getByRole("navigation", { name: "Main", exact: true }).waitFor()
+    const drop = logoutPage.locator('button[aria-haspopup="menu"]').last()
     await drop.click()
-    const signout = pp.getByRole("menuitem", { name: /Sign out/ })
+    const signout = logoutPage.getByRole("menuitem", { name: /Sign out/ })
     await signout.click()
-    await pp.waitForURL("**/login")
+    await logoutPage.waitForURL("**/login")
     assert.equal(
       (await fresh.request.get(origin + "/api/workspace")).status(),
       401
