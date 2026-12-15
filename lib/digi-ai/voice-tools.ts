@@ -7,6 +7,54 @@ const quantity = z.number().positive().max(1000000)
 const percent = z.number().min(0).max(100)
 const unit = z.enum(UNITS)
 const product = name
+export const VOICE_VIEWS = [
+  "dashboard",
+  "counter",
+  "queue",
+  "catalogue",
+  "customers",
+  "invoices",
+  "settings",
+  "insights",
+] as const
+export const VOICE_PANEL_MODES = ["assistant", "commands"] as const
+export const VOICE_REPLY_LANGUAGES = ["auto", "en", "hi"] as const
+const printableName = name.refine((value) =>
+  Array.from(value).every((ch) => {
+    const code = ch.charCodeAt(0)
+    return code >= 32 && code !== 127
+  })
+)
+export const shopSettingsFields = {
+  name: printableName.optional(),
+  ownerName: printableName.optional(),
+  address: printableName.optional(),
+  email: z.email().max(120).optional(),
+  phone: name
+    .regex(/^\+?[0-9 ()-]{7,25}$/)
+    .refine((value) => {
+      const digits = value.replace(/[^0-9]/g, "").length
+      return digits >= 7 && digits <= 15
+    })
+    .optional(),
+  gstin: z
+    .string()
+    .regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]{3}$/)
+    .optional(),
+  upiId: z
+    .string()
+    .max(120)
+    .regex(/^[a-z0-9_.-]{2,}@[a-z][a-z0-9.-]+$/i)
+    .optional(),
+  invoicePrefix: z
+    .string()
+    .regex(/^[A-Z0-9]{1,8}$/)
+    .optional(),
+  taxLabel: printableName.optional(),
+  taxPercent: percent.optional(),
+  notes: name.optional(),
+  maxActiveCarts: z.int().min(1).max(50).optional(),
+}
 const method = z.enum(PAYMENT_METHODS)
 const invoice = name.describe(
   "Exact invoice number, or current for an invoice just generated"
@@ -27,38 +75,32 @@ function tool<N extends string, S extends z.ZodRawShape>(
 }
 
 export const operation = z.discriminatedUnion("tool", [
-  tool("navigate", "Open a screen, dikhao, kholo, jao", {
-    view: z.enum([
-      "dashboard",
-      "counter",
-      "queue",
-      "catalogue",
-      "customers",
-      "invoices",
-      "settings",
-      "insights",
-    ]),
+  tool("navigate", "Open an existing app screen, dikhao, kholo, jao", {
+    view: z.enum(VOICE_VIEWS),
   }),
-  tool("set_theme", "Change appearance, light or dark mode", {
+  tool(
+    "navigate_back",
+    "Return to the previous screen inside this app, not browser history",
+    {}
+  ),
+  tool("open_voice_panel", "Open the Assistant or Commands panel mode", {
+    mode: z.enum(VOICE_PANEL_MODES),
+  }),
+  tool("set_theme", "Change appearance, light or dark mode or follow system", {
     theme: z.enum(["light", "dark", "system"]),
   }),
   tool(
+    "voice_preferences",
+    "Change spoken replies or speech language on this browser only; only for an explicit preference request",
+    {
+      spoken: z.boolean().optional(),
+      language: z.enum(VOICE_REPLY_LANGUAGES).optional(),
+    }
+  ),
+  tool(
     "shop_settings",
     "Edit shop profile, owner name, dukaan, invoice settings or tax",
-    {
-      name: name.optional(),
-      ownerName: name.optional(),
-      address: name.optional(),
-      email: z.email().optional(),
-      phone: name.optional(),
-      gstin: name.optional(),
-      upiId: name.optional(),
-      invoicePrefix: name.optional(),
-      taxLabel: name.optional(),
-      taxPercent: percent.optional(),
-      notes: name.optional(),
-      maxActiveCarts: z.int().min(1).max(50).optional(),
-    }
+    shopSettingsFields
   ),
   tool(
     "create_product",
@@ -239,4 +281,12 @@ export const operation = z.discriminatedUnion("tool", [
 export type Operation = z.infer<typeof operation>
 export const planSchema = z.array(operation).min(1).max(12)
 export const readOnly = (op: Operation) =>
-  ["navigate", "set_theme", "report", "clarify"].includes(op.tool)
+  [
+    "navigate",
+    "navigate_back",
+    "open_voice_panel",
+    "set_theme",
+    "voice_preferences",
+    "report",
+    "clarify",
+  ].includes(op.tool)

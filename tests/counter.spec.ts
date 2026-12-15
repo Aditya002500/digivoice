@@ -48,6 +48,7 @@ test("cart corrections, confirmation, PDF and Gmail draft survive reload", async
     .getByRole("dialog")
     .getByRole("button", { name: "Generate invoice" })
     .click()
+  await expect.poll(async () => (await state()).invoices.filter((invoice) => invoice.orderId === cart.id).length).toBe(1)
   await command("generate invoice")
   data = await state()
   expect(data.invoices.filter((i) => i.orderId === cart.id)).toHaveLength(1)

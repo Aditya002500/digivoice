@@ -24,7 +24,7 @@ import {
 import AIInputSearch from "@/components/kokonutui/ai-input-search"
 import AIVoice from "@/components/kokonutui/ai-voice"
 import { StatusIsland, type IslandTask } from "@/components/kokonutui/status-island"
-import { useVoicePlan } from "./use-voice-plan"
+import { useBrowserVoicePreferences, useVoicePlan } from "./use-voice-plan"
 import { confirmationWord, compoundRequest } from "@/lib/digi-ai/voice-routing"
 import { isWakeOnly, stripWakePhrase } from "@/lib/digi-ai/wake"
 import {
@@ -310,10 +310,16 @@ export function DigiAiPanel({
   }, [historyKey, messages])
   const [pending, setPending] = React.useState<PendingAction | null>(null)
   const [busy, setBusy] = React.useState(false)
+  const [commandsMode, setCommandsMode] = React.useState(false)
+  const [commandDraft, setCommandDraft] = React.useState("")
+  const [heardCommand, setHeardCommand] = React.useState<string>()
+  const commandInput = React.useRef<HTMLTextAreaElement>(null)
   const [recording, setRecording] = React.useState(false)
   const [transcribing, setTranscribing] = React.useState(false)
   const [browserListening, setBrowserListening] = React.useState(false)
-  const [soundOn, setSoundOn] = React.useState(true)
+  const voicePreferences = useBrowserVoicePreferences(historyKey)
+  const { current: readVoicePreferences } = voicePreferences
+  const soundOn = voicePreferences.preferences.spoken
   const [engine, setEngine] = React.useState<EngineHealth | null>(null)
   const [engineError, setEngineError] = React.useState("")
   const [messageError, setMessageError] = React.useState("")
@@ -465,7 +471,13 @@ export function DigiAiPanel({
   const speakText = React.useCallback(
     async (text: string) => {
       const clean = speechText(text)
-      if (!soundOn || !clean) return
+      const preferences = readVoicePreferences()
+      if (!preferences.spoken || !clean) return
+      const language = preferences.language
+      const stillCurrent = () => {
+        const latest = readVoicePreferences()
+        return latest.spoken && latest.language === language
+      }
       if (audioRef.current) {
         audioRef.current.pause()
         audioRef.current = null
@@ -479,7 +491,8 @@ export function DigiAiPanel({
       if (engine?.ok && engine.piper?.available) {
         try {
           // Let the local engine choose Hindi or English from the text itself.
-          const result = await speak(clean, "auto")
+          const result = await speak(clean, language)
+          if (!stillCurrent()) return
           await playBlob(result.blob)
           return
         } catch {
@@ -488,23 +501,24 @@ export function DigiAiPanel({
       }
       if (onlineVoice?.tts !== false) {
         try {
-          const result = await speakOnline(clean, "auto")
+          const result = await speakOnline(clean, language)
+          if (!stillCurrent()) return
           await playBlob(result.blob)
           return
         } catch {
           // Fall through to the browser voice.
         }
       }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      if (stillCurrent() && typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
           window.speechSynthesis.cancel()
-          const hindi = speaksHindi(clean)
+          const hindi = language === "hi" || (language === "auto" && speaksHindi(clean))
           const utterance = new SpeechSynthesisUtterance(clean)
           let voice = pickBrowserVoice(hindi)
           // Many Windows PCs have no Hindi voice installed. For Latin-script
           // Hinglish, a male English voice sounds far better than the default
           // female voice; Devanagari still needs a real Hindi voice.
-          if (!voice && hindi && !isDevanagari(clean)) {
+          if (!voice && language === "auto" && hindi && !isDevanagari(clean)) {
             voice = pickBrowserVoice(false)
           }
           utterance.lang = voice?.lang || (hindi ? "hi-IN" : "en-GB")
@@ -518,7 +532,7 @@ export function DigiAiPanel({
         }
       }
     },
-    [engine, onlineVoice, playBlob, soundOn]
+    [engine, onlineVoice, playBlob, readVoicePreferences]
   )
 
   const replyButler = React.useCallback((message: string, tone?: ChatEntry["tone"], entries?: string[]) => {
@@ -1008,7 +1022,11 @@ export function DigiAiPanel({
     ]
   )
 
-  const planner = useVoicePlan(replyButler)
+  const planner = useVoicePlan(replyButler, {
+    voicePreferences,
+    getPanelMode: () => commandsMode ? "commands" : "assistant",
+    setPanelMode: mode => setCommandsMode(mode === "commands"),
+  })
   const confirmRef = React.useRef<(ok:boolean)=>void>(()=>{})
   const pendingRef = React.useRef(pending)
   const storeConfRef = React.useRef(storeConfirmation)
@@ -1020,11 +1038,11 @@ export function DigiAiPanel({
     plannerRef.current = planner
   })
   const runAsk = React.useCallback(
-    async (raw: string, via: "voice" | "typed" = "typed") => {
+    async (raw: string, via: "voice" | "typed" = "typed", spokenOriginal?: string) => {
       const display = raw.trim()
       if (!display) return
       const text = stripWakePhrase(display)
-      const original = display !== text ? display : undefined
+      const original = spokenOriginal ?? (display !== text ? display : undefined)
       const livePending = pendingRef.current
       const liveStoreConf = storeConfRef.current
       const livePlanner = plannerRef.current
@@ -1083,7 +1101,7 @@ export function DigiAiPanel({
       const combinedCart = /\b(?:new|create|open|start|make|banao|bana)\b.*\b(?:order|cart)\b.*\b(?:and|aur)\s+add\b/i.test(text)
       const direct = combinedCart || ["CREATE_PRODUCT", "SHOW_SECTION", "LIST_PRODUCTS"].includes(command.intent)
       const hasButlerPending = Boolean(butler.current?.pending)
-      if (!hasButlerPending && await livePlanner.route(text, command, display)) {
+      if (!hasButlerPending && await livePlanner.route(text, command, original ?? display)) {
         setBusy(false)
         return
       }
@@ -1178,6 +1196,11 @@ export function DigiAiPanel({
           "Which order should I mark urgent? Say the customer's name."
         addAssistant(reply, "info")
         if (soundOn) void speakText(reply)
+        setBusy(false)
+        return
+      }
+      if (commandsMode) {
+        replyButler(command.message ?? "I couldn't match that to a shop command. No records changed. Try naming the action and the exact product, customer, or cart.", "info")
         setBusy(false)
         return
       }
@@ -1280,6 +1303,7 @@ export function DigiAiPanel({
       executeButlerAction,
       finishTask,
       stampReview,
+      commandsMode,
       handleResponse,
       rag,
       replyButler,
@@ -1293,10 +1317,10 @@ export function DigiAiPanel({
   )
 
   const ask = React.useCallback(
-    (raw: string, via: "voice" | "typed" = "typed") => {
+    (raw: string, via: "voice" | "typed" = "typed", spokenOriginal?: string) => {
       const next = askQueue.current.then(
-        () => runAsk(raw, via),
-        () => runAsk(raw, via)
+        () => runAsk(raw, via, spokenOriginal),
+        () => runAsk(raw, via, spokenOriginal)
       )
       askQueue.current = next
       return next
@@ -1306,6 +1330,19 @@ export function DigiAiPanel({
 
   const askRef = React.useRef(ask)
   React.useLayoutEffect(() => { askRef.current = ask }, [ask])
+  const deliverTranscript = React.useCallback((text: string) => {
+    if (!commandsMode) return askRef.current(text, "voice")
+    if (text.length > 512) {
+      setMessageError("That recording was too long for one command. Nothing ran. Try a shorter instruction.")
+      return
+    }
+    setHeardCommand(text)
+    setCommandDraft(text)
+  }, [commandsMode])
+  React.useEffect(() => {
+    if (commandsMode && !recording && !browserListening && !transcribing && heardCommand)
+      commandInput.current?.focus()
+  }, [commandsMode, recording, browserListening, transcribing, heardCommand])
 
   const preferDevice = React.useRef(false)
   const retryDevice = React.useRef<() => void>(() => {})
@@ -1335,7 +1372,7 @@ export function DigiAiPanel({
       if (text && recognitionRef.current === session) {
         recognitionRef.current = null
         setBrowserListening(false)
-        void askRef.current(text, "voice")
+        void deliverTranscript(text)
       }
     }
     session.onerror = ({ error }) => {
@@ -1364,7 +1401,7 @@ export function DigiAiPanel({
       setBrowserListening(false)
       setMessageError("Browser dictation could not start. Check microphone permissions.")
     }
-  }, [browserListening, stopBrowserDictation])
+  }, [deliverTranscript, browserListening, stopBrowserDictation])
 
   const toggleRecording = React.useCallback(async () => {
     if (transcribing) return
@@ -1416,7 +1453,7 @@ export function DigiAiPanel({
       finishTask(task,"done")
       task = undefined
       setMessageError("")
-      await askRef.current(words, "voice")
+      await deliverTranscript(words)
     } catch(error) {
       if (task) finishTask(task,"error")
       if (!signal.aborted) setMessageError(error instanceof DOMException ? recordingError(error) : error instanceof Error ? error.message : recordingError(error))
@@ -1428,7 +1465,7 @@ export function DigiAiPanel({
         setTranscribing(false)
       }
     }
-  }, [transcribing,browserListening,stopBrowserDictation,engine,onlineVoice,startBrowserDictation,beginTask,finishTask])
+  }, [transcribing,browserListening,stopBrowserDictation,engine,onlineVoice,startBrowserDictation,beginTask,finishTask,deliverTranscript])
 
   React.useLayoutEffect(() => {
     retryDevice.current = () => void toggleRecording()
@@ -1527,6 +1564,8 @@ export function DigiAiPanel({
     followLatest.current = true
     setShowLatest(false)
     setMessages([])
+    setCommandDraft("")
+    setHeardCommand(undefined)
     setMessageError("")
     butler.current = undefined
     storeTurn.current = null
@@ -1541,12 +1580,33 @@ export function DigiAiPanel({
   const onlineReady = Boolean(
     planner.enabled || rag?.configured || onlineVoice?.stt || onlineVoice?.tts
   )
+  React.useEffect(() => {
+    if (!soundOn) {
+      audioRef.current?.pause()
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel()
+    }
+  }, [soundOn])
   const statusDot =
     engine?.ok || onlineReady
       ? "bg-emerald-500"
       : engineError
         ? "bg-amber-500"
         : "bg-muted-foreground/40"
+
+  const hasPendingReview = Boolean(pending || storeConfirmation || planner.proposal)
+  const modeLocked = busy || planner.working || recording || browserListening || transcribing
+  const microphone = (
+    <button
+      aria-label={transcribing ? "Transcribing your question" : commandsMode ? "Record a shop command" : "Record a question for Digi"}
+      className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-hidden hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-60"
+      disabled={transcribing || busy || planner.working || pending?.busy}
+      title={`Transcriptions this session: ${voiceStats.succeeded} succeeded, ${voiceStats.failed} failed, ${voiceStats.retries} retries`}
+      onClick={() => void toggleRecording()}
+      type="button"
+    >
+      {transcribing ? <Loader2 className="size-4 animate-spin" /> : <Mic className="size-4" />}
+    </button>
+  )
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-3.5">
@@ -1567,8 +1627,11 @@ export function DigiAiPanel({
             aria-label={soundOn ? "Mute spoken replies" : "Unmute spoken replies"}
             className="flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground"
             onClick={() => {
-              setSoundOn((on) => !on)
-              if (soundOn && audioRef.current) audioRef.current.pause()
+              try {
+                voicePreferences.update({ spoken: !readVoicePreferences().spoken })
+              } catch {
+                setMessageError("Voice preferences could not be saved in this browser.")
+              }
             }}
             type="button"
           >
@@ -1594,6 +1657,20 @@ export function DigiAiPanel({
         </div>
       </div>
 
+      <div role="group" aria-label="Digi input mode" className="grid shrink-0 grid-cols-2 gap-1 rounded-xl border border-border p-1">
+        {([["Assistant", false], ["Commands", true]] as const).map(([label, isCommands]) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={commandsMode === isCommands}
+            disabled={modeLocked || hasPendingReview}
+            className={cn("rounded-lg px-2 py-1.5 text-xs focus-visible:ring-2 disabled:opacity-60", commandsMode === isCommands && "bg-primary text-primary-foreground")}
+            onClick={() => { setCommandsMode(isCommands); setMessageError("") }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="relative flex min-h-0 flex-1 flex-col gap-3">
           <div
             ref={historyRef}
@@ -1627,7 +1704,7 @@ export function DigiAiPanel({
             />
           ) : null}
 
-          {engine && engineAnswers ? (
+          {commandsMode ? null : engine && engineAnswers ? (
             <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
               <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-card/60 px-2 py-1">
                 <Server className="size-3" />
@@ -1830,7 +1907,7 @@ export function DigiAiPanel({
           ) : null}
 
           <div className="flex flex-col gap-2.5">
-            {messages.length === 0 && !pending ? (
+            {messages.length === 0 && !pending && !commandsMode ? (
               <div className="rounded-[22px] border border-border/70 bg-card/70 p-3.5">
                 <div className="flex items-center gap-2">
                   <span className="flex size-8 items-center justify-center rounded-xl bg-primary text-primary-foreground">
@@ -2047,6 +2124,43 @@ export function DigiAiPanel({
                 </p>
               ) : null}
             </div>
+          ) : commandsMode ? (
+            <form
+              aria-label="Shop command"
+              className="flex shrink-0 flex-col gap-1.5 rounded-2xl border border-border p-2"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const value = commandDraft.trim()
+                if (!value || modeLocked || pending?.busy) return
+                const original = heardCommand
+                setCommandDraft("")
+                setHeardCommand(undefined)
+                void ask(value, original ? "voice" : "typed", original)
+              }}
+            >
+              <label className="text-xs font-medium">
+                Editable transcript
+                <textarea
+                  ref={commandInput}
+                  rows={2}
+                  maxLength={512}
+                  value={commandDraft}
+                  onChange={(event) => setCommandDraft(event.target.value)}
+                  className="mt-1 block w-full resize-y rounded-lg border border-border bg-background p-2"
+                  placeholder="Type a shop action or record one"
+                />
+              </label>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] text-muted-foreground">Check what Digi heard before running it.</p>
+                <div className="flex items-center gap-2">
+                  {microphone}
+                  <button type="submit" disabled={!commandDraft.trim() || modeLocked || pending?.busy}
+                    className="rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-60">
+                    Run command
+                  </button>
+                </div>
+              </div>
+            </form>
           ) : (
             <AIInputSearch
               className="max-w-none shrink-0 py-0"
@@ -2057,29 +2171,7 @@ export function DigiAiPanel({
               showToolHeader={false}
               showTools={false}
               showTrace={false}
-              endActions={
-                <button
-                  aria-label={
-                    transcribing
-                      ? "Transcribing your question"
-                      : "Record a question for Digi"
-                  }
-                  className={cn(
-                    "flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-hidden transition hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary/40",
-                    transcribing && "opacity-60"
-                  )}
-                  disabled={transcribing || busy || planner.working || pending?.busy}
-                  title={`Transcriptions this session: ${voiceStats.succeeded} succeeded, ${voiceStats.failed} failed, ${voiceStats.retries} retries`}
-                  onClick={() => void toggleRecording()}
-                  type="button"
-                >
-                  {transcribing ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <Mic className="size-4" />
-                  )}
-                </button>
-              }
+              endActions={microphone}
             />
           )}
         </div>

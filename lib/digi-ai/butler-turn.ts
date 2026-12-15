@@ -21,6 +21,8 @@ import type {
   AppState,
   DiscountPendingAction,
   Invoice,
+  Order,
+  OrderItem,
   PaymentMethod,
   Priority,
   Product,
@@ -82,7 +84,9 @@ export interface ButlerTurn {
 
 const nameRef =
   /^(?:he|she|him|her|them|that customer|this customer|unko|usko|उन्हें)$/i
-const itemRef = /^(?:it|this item|this product|that item|that product|ise|इसे)$/i
+const itemReference = "it|this item|this product|that item|that product|ise|isko|इसे|इसको"
+const itemRef = new RegExp(`^(?:${itemReference})$`, "i")
+const quantityWithItemRef = new RegExp(`^(.+?)\\s+(?:of\\s+)?(?:${itemReference})$`, "i")
 const active = (status: string) => !["FINALIZED", "CANCELLED"].includes(status)
 const rupees = (raw: string | undefined) =>
   Number((raw ?? "").replaceAll(",", ""))
@@ -129,7 +133,7 @@ function normalizeSectionName(
   }
 }
 
-function spokenQuantity(text: string) {
+function normalizeSpokenQuantity(text: string) {
   const words: Record<string, string> = {
     किलो: "kg",
     किलोग्राम: "kg",
@@ -147,9 +151,35 @@ function spokenQuantity(text: string) {
     पांच: "five",
     आधा: "aadha",
   }
-  return extractQuantity(
-    text.replace(/[\u0900-\u097F]+/g, (token) => words[token] ?? token)
-  )
+  return text
+    .replace(/[०-९]/g, (digit) => String(digit.charCodeAt(0) - 0x0966))
+    .replace(/[\u0900-\u097F]+/g, (token) => words[token] ?? token)
+    .trim()
+    .replace(/\s+/g, " ")
+}
+
+function spokenQuantity(text: string) {
+  return extractQuantity(normalizeSpokenQuantity(text))
+}
+
+// A quantity-only follow-up must consume the whole input. The general extractor
+// is deliberately permissive for sentences with product names and prices.
+function exactSpokenQuantity(text: string) {
+  const normalized = normalizeSpokenQuantity(text)
+  const amount = extractQuantity(normalized)
+  return amount.quantity !== undefined &&
+    Number.isFinite(amount.quantity) &&
+    amount.matched?.toLowerCase() === normalized.toLowerCase()
+    ? amount
+    : undefined
+}
+
+function quantityFollowup(text: string) {
+  const clean = text.trim().replace(/[.!?।]+$/, "").replace(/\s+(?:more|aur|और)$/i, "")
+  if (itemRef.test(clean)) return { quantityText: "" }
+  const referring = quantityWithItemRef.exec(clean)
+  if (referring) return { quantityText: referring[1] }
+  return exactSpokenQuantity(clean) ? { quantityText: clean } : undefined
 }
 
 function unavailable(intent: ButlerRequest["intent"]): Localized | undefined {
@@ -189,6 +219,13 @@ export function planButlerTurn(
   }
   const language = context.language
   let request = recognizeButler(text)
+  if (!request) {
+    const words = text.trim().replace(/[.!?।]+$/, "")
+    const follow = /^(?:(?:actually )?make it (.+)|(?:ise|isko|इसे|इसको) (.+) (?:kar do|कर दो))$/i.exec(words)
+    if (follow) {
+      request = { category: "cart", intent: "followQuantity", entities: { quantity: follow[1] ?? follow[2] } }
+    }
+  }
   if (!request && remembered.pending) {
     const pending = remembered.pending
     const clean = text.trim().replace(/[.!?।]+$/, "")
@@ -411,6 +448,50 @@ export function planButlerTurn(
         ),
       }
     )
+  const cartCandidates = () => {
+    if (!requestedCustomer) return cartReady ? [cart] : []
+    const wanted = normalizeText(requestedCustomer)
+    return orders.filter((entry) =>
+      !nameRef.test(requestedCustomer) && normalizeText(entry.customerName) === wanted ||
+      customerMatches.length === 1 && customerMatches[0].openOrders.some((order) => order.id === entry.id)
+    )
+  }
+  const editable = (order: Order | undefined): order is Order =>
+    Boolean(order && ["DRAFT", "ON_HOLD"].includes(order.status))
+  const cartAmbiguous = (matches: Order[]) =>
+    output(
+      [
+        "More than one cart matches. Switch to the correct cart and try again.",
+        "Ek se zyada carts mile. Sahi cart par switch karke phir koshish karein.",
+        "एक से ज़्यादा कार्ट मिले। सही कार्ट चुनकर फिर कोशिश करें।",
+      ],
+      { tone: "info", entries: matches.map((entry) => `${entry.customerName} · ${entry.code}`) }
+    )
+  const previousCartProduct = (target: Order) =>
+    remembered.cartId === target.id ? remembered.cartProductId : undefined
+  const chooseLines = (target: Order, productId: string) =>
+    target.items.filter((entry) => entry.productId === productId)
+  const itemChoices = (items: OrderItem[]) =>
+    issue("productAmbiguous", items.map((item) => `${item.name} · ${qtyLabel(item.quantity, item.unit)}`))
+  const setCartQuantity = (target: Order, item: OrderItem, next: number): ButlerTurn => {
+    context.cartId = target.id
+    context.cartProductId = next > 0 ? item.productId : undefined
+    context.productId = item.productId
+    return action(
+      { type: "quantity", orderId: target.id, itemId: item.id, quantity: next },
+      next > 0
+        ? [
+            `${qtyLabel(next, item.unit)} of ${item.name} remain in the cart.`,
+            `Cart mein ${item.name} ab ${qtyLabel(next, item.unit)} hai.`,
+            `कार्ट में ${item.name} अब ${qtyLabel(next, item.unit)} है।`,
+          ]
+        : [
+            `${item.name} has been removed, sir.`,
+            `${item.name} cart se hata diya, sir.`,
+            `${item.name} कार्ट से हटा दिया है, सर।`,
+          ]
+    )
+  }
   const opened = (name: string): Localized => [
     `${name}'s cart is ready. What would you like to add?`,
     `${name} ka cart taiyaar hai, sir. Kya jodein?`,
@@ -915,9 +996,10 @@ export function planButlerTurn(
     case "add":
     case "addDiscounted": {
       const items = entities.items
+      const followup = intent === "add" ? quantityFollowup(items) : undefined
       const quantity = spokenQuantity(items)
       if (
-        intent === "add" &&
+        !followup && intent === "add" &&
         !/[\d०-९]/u.test(items) &&
         quantity.quantity === undefined &&
         !findProduct(items, state.products).product
@@ -928,18 +1010,34 @@ export function planButlerTurn(
         (rupees(entities.percent) < 0 || rupees(entities.percent) > 100)
       )
         return issue("discount")
-      if (/^\s*-/.test(items) || quantity.quantity === 0)
+      if (/(^|\s)-\s*[\d०-९]/u.test(items) || quantity.quantity === 0)
         return issue("quantity")
-      const targetOrder = requestedCustomer
-        ? orders.find(
-            (o) =>
-              normalizeText(o.customerName) === normalizeText(requestedCustomer) ||
-              (customer?.openOrders.some((entry) => entry.id === o.id) ?? false)
-          )
-        : cartReady
-          ? cart
-          : undefined
-      if (requestedCustomer && !targetOrder) return issue("noCart")
+      const matches = cartCandidates()
+      if (matches.length > 1) return cartAmbiguous(matches)
+      const targetOrder = matches[0]
+      if (!editable(targetOrder)) return issue("noCart")
+      if (followup) {
+        const subtotal = exactSpokenQuantity(followup.quantityText)
+        if (!subtotal?.quantity || subtotal.quantity <= 0) return issue("quantity")
+        const targetId = previousCartProduct(targetOrder)
+        if (!targetId) return issue("expired")
+        const lines = chooseLines(targetOrder, targetId)
+        if (lines.length > 1) return itemChoices(lines)
+        const item = lines[0]
+        if (!item) return issue("expired")
+        const addition = convertQuantity(subtotal.quantity, subtotal.unit ?? item.unit, item.unit)
+        if (!addition) return issue("quantity")
+        const next = Math.round((item.quantity + addition) * 1000) / 1000
+        if (!Number.isFinite(next) || next <= item.quantity) return issue("quantity")
+        const liveProduct = state.products.find((entry) => entry.id === item.productId && entry.active)
+        if (!liveProduct) return issue("productMissing")
+        const stock = convertQuantity(available(liveProduct, dateKeyInIst(new Date(now))), liveProduct.stockUnit, item.unit)
+        if (stock === undefined) return issue("quantity")
+        if (next > stock) return issue("insufficientStock")
+        // The generic repeat action replays an earlier add command, not this line edit.
+        context.lastAdd = undefined
+        return setCartQuantity(targetOrder, item, next)
+      }
       const commandText = requestedCustomer && targetOrder
         ? `add ${items} to ${targetOrder.customerName} cart`
         : `add ${items}${intent === "addDiscounted" ? ` at ${rupees(entities.percent)}% discount` : ""}`
@@ -1118,148 +1216,83 @@ export function planButlerTurn(
           : `remove discount from ${product.name}`
       )
     case "multiplyQuantity": {
-      if (!cartReady) return issue("noCart")
+      if (!editable(cart)) return issue("noCart")
       const isDouble = /\b(?:double|twice|duguna|doguna)\b/i.test(text)
       const requestedQuery = requestedProduct ?? entities.items ?? ""
-      const prodLookup =
-        requestedQuery && !itemRef.test(requestedQuery)
-          ? findProduct(requestedQuery, state.products)
-          : undefined
-      if (prodLookup && prodLookup.candidates.length > 1)
-        return issue(
-          "productAmbiguous",
-          prodLookup.candidates.map((p) => p.name)
-        )
-      if (prodLookup && !prodLookup.product) return productIssue()
-      const targetId = prodLookup?.product?.id ?? context.cartProductId
-      const targetLines = targetId
-        ? cart.items.filter((entry) => entry.productId === targetId)
-        : cart.items
-      if (targetLines.length > 1)
-        return issue("productAmbiguous", targetLines.map((entry) => entry.name))
-      const targetItem = targetLines[0]
-      if (!targetItem) return issue("productMissing")
-      const next = Math.round(targetItem.quantity * (isDouble ? 2 : 0.5) * 1000) / 1000
-      if (!(next > 0)) return issue("quantity")
-      context.cartProductId = targetItem.productId
-      context.productId = targetItem.productId
-      return action(
-        { type: "quantity", orderId: cart.id, itemId: targetItem.id, quantity: next },
-        [
-          `Updated ${targetItem.name} to ${qtyLabel(next, targetItem.unit)}.`,
-          `${targetItem.name} ab ${qtyLabel(next, targetItem.unit)} hai.`,
-          `${targetItem.name} अब ${qtyLabel(next, targetItem.unit)} है।`,
-        ]
-      )
+      const contextual = !requestedQuery || itemRef.test(requestedQuery)
+      const targetId = contextual ? previousCartProduct(cart) : product?.id
+      if (!contextual && !targetId) return productIssue()
+      // Preserve the direct single-line “Make it half” shortcut, but never use a
+      // different line when an explicit previous cart context is stale or missing.
+      if (contextual && !targetId && (previous || cart.items.length !== 1))
+        return issue("expired")
+      const lines = targetId ? chooseLines(cart, targetId) : cart.items
+      if (lines.length > 1) return itemChoices(lines)
+      const item = lines[0]
+      if (!item) return issue(contextual ? "expired" : "productMissing")
+      const next = Math.round(item.quantity * (isDouble ? 2 : 0.5) * 1000) / 1000
+      if (!Number.isFinite(next) || !(next > 0)) return issue("quantity")
+      return setCartQuantity(cart, item, next)
     }
     case "remove":
     case "changeQuantity":
     case "followQuantity": {
-      const targetCart = requestedCustomer
-        ? orders.find(
-            (o) =>
-              normalizeText(o.customerName) === normalizeText(requestedCustomer) ||
-              (customer?.openOrders.some((entry) => entry.id === o.id) ?? false)
-          )
-        : cartReady
-          ? cart
-          : undefined
-      if (!targetCart || !["DRAFT", "ON_HOLD"].includes(targetCart.status))
-        return issue("noCart")
-      const rawQty = entities.quantity ?? entities.items ?? ""
-      const isRelativeHalf =
-        intent === "followQuantity" &&
-        /^(?:make it|actually make it|ise|इसे)\s+(?:half|aadha|adha|आधा)\b/i.test(text.trim())
-      const quantity = spokenQuantity(rawQty)
-      const rawLookup =
-        intent === "remove" ? entities.items ?? requestedProduct ?? "" : ""
-      const itemMatch =
-        intent === "remove"
-          ? findProduct(rawLookup, state.products)
-          : undefined
-      if (itemMatch && itemMatch.candidates.length > 1)
-        return issue(
-          "productAmbiguous",
-          itemMatch.candidates.map((p) => p.name)
-        )
-      const productId =
-        intent === "remove"
-          ? (itemMatch?.product?.id ?? product?.id)
-          : intent === "followQuantity"
-            ? (context.cartProductId ?? targetCart.items.at(-1)?.productId)
-            : product?.id
-      const items = targetCart.items.filter(
-        (entry) =>
-          entry.productId === productId ||
-          (intent === "remove" &&
-            rawLookup &&
-            normalizeText(entry.name) === normalizeText(rawLookup))
-      )
-      if (items.length > 1)
-        return issue(
-          "productAmbiguous",
-          items.map(
-            (item) => `${item.name} · ${qtyLabel(item.quantity, item.unit)}`
-          )
-        )
-      const item = items[0]
-      if (!item)
-        return intent === "followQuantity"
-          ? issue("expired")
-          : intent !== "remove" && !product
-            ? productIssue()
-            : issue("productMissing")
-      if (isRelativeHalf) {
-        const next = Math.round((item.quantity / 2) * 1000) / 1000
-        context.cartId = targetCart.id
-        context.cartProductId = item.productId
-        context.productId = item.productId
-        return action(
-          { type: "quantity", orderId: targetCart.id, itemId: item.id, quantity: next },
-          [
-            `Updated ${item.name} to ${qtyLabel(next, item.unit)}.`,
-            `${item.name} ab ${qtyLabel(next, item.unit)} hai.`,
-            `${item.name} अब ${qtyLabel(next, item.unit)} है।`,
-          ]
-        )
+      const matches = cartCandidates()
+      if (matches.length > 1) return cartAmbiguous(matches)
+      const targetCart = matches[0]
+      if (!editable(targetCart)) return issue("noCart")
+      const rawLookup = entities.items ?? requestedProduct ?? ""
+      const followup = intent === "remove" && !requestedProduct ? quantityFollowup(rawLookup) : undefined
+      const contextual =
+        intent === "followQuantity" || !!followup || !!(requestedProduct && itemRef.test(requestedProduct))
+      const lookup = intent === "remove" && !contextual
+        ? findProduct(rawLookup, state.products)
+        : undefined
+      if (lookup && lookup.candidates.length > 1)
+        return issue("productAmbiguous", lookup.candidates.map((entry) => entry.name))
+      if (lookup?.fuzzy) return issue("productMissing")
+      const productId = contextual ? previousCartProduct(targetCart)
+        : intent === "remove" ? lookup?.product?.id : product?.id
+      if (!productId) {
+        if (contextual) return issue("expired")
+        if (intent !== "remove") return productIssue()
       }
-      if (
-        quantity.quantity !== undefined &&
-        (quantity.quantity <= 0 || /(^|\s)-\s*\d/.test(rawQty))
-      )
-        return issue("quantity")
-      if (intent !== "remove" && quantity.quantity === undefined)
-        return issue("quantity")
-      const unit = quantity.unit ?? item.unit
+      const lines = productId
+        ? chooseLines(targetCart, productId)
+        : targetCart.items.filter((entry) => rawLookup && normalizeText(entry.name) === normalizeText(rawLookup))
+      if (lines.length > 1) return itemChoices(lines)
+      const item = lines[0]
+      if (!item) return issue(contextual ? "expired" : "productMissing")
+
+      const rawQty = entities.quantity ?? followup?.quantityText ?? entities.items ?? ""
+      const isRelativeHalf = intent === "followQuantity" &&
+        /^(?:half|aadha|adha|आधा)$/i.test(rawQty.trim())
+      if (isRelativeHalf) {
+        const next = Math.round(item.quantity * 0.5 * 1000) / 1000
+        return next > 0 ? setCartQuantity(targetCart, item, next) : issue("quantity")
+      }
+      const strict = intent !== "remove" || entities.quantity !== undefined || followup !== undefined
+      const quantity = strict ? exactSpokenQuantity(rawQty) : spokenQuantity(rawQty)
+      const fullRemove = intent === "remove" && (followup?.quantityText === "" ||
+        (!strict && quantity?.quantity === undefined))
+      if (!fullRemove && (!quantity?.quantity || quantity.quantity <= 0 ||
+        /(^|\s)-\s*[\d०-९]/u.test(rawQty))) return issue("quantity")
+      if (fullRemove) {
+        if (!contextual) {
+          // "Some rice" or a mangled quantity must not turn into removal of the entire line.
+          const name = normalizeText(rawLookup).replace(/^(?:(?:all|the|entire|whole)\s+)+/, "")
+          const labels = [item.name, lookup?.product?.name ?? "", ...(lookup?.product?.aliases ?? [])]
+          if (!name || !labels.some((label) => normalizeText(label) === name)) return issue("quantity")
+        }
+        return setCartQuantity(targetCart, item, 0)
+      }
+      const unit = quantity?.unit ?? item.unit
       if (!areUnitsCompatible(unit, item.unit)) return issue("quantity")
-      const converted =
-        quantity.quantity !== undefined
-          ? convertQuantity(quantity.quantity, unit, item.unit)
-          : item.quantity
-      if (converted === undefined) return issue("quantity")
-      if (intent === "remove" && converted > item.quantity)
-        return issue("quantity")
-      const next =
-        intent === "remove"
-          ? Math.max(0, Math.round((item.quantity - converted) * 1000) / 1000)
-          : converted
-      context.cartId = targetCart.id
-      context.cartProductId = item.productId
-      context.productId = item.productId
-      return action(
-        { type: "quantity", orderId: targetCart.id, itemId: item.id, quantity: next },
-        next
-          ? [
-              `${qtyLabel(next, item.unit)} of ${item.name} remain in the cart.`,
-              `Cart mein ${item.name} ab ${qtyLabel(next, item.unit)} hai.`,
-              `कार्ट में ${item.name} अब ${qtyLabel(next, item.unit)} है।`,
-            ]
-          : [
-              `${item.name} has been removed, sir.`,
-              `${item.name} cart se hata diya, sir.`,
-              `${item.name} कार्ट से हटा दिया है, सर।`,
-            ]
-      )
+      const converted = convertQuantity(quantity?.quantity ?? 0, unit, item.unit)
+      if (converted === undefined || !Number.isFinite(converted) || converted <= 0 ||
+        (intent === "remove" && converted > item.quantity)) return issue("quantity")
+      const next = intent === "remove" ? Math.round((item.quantity - converted) * 1000) / 1000 : converted
+      return setCartQuantity(targetCart, item, next)
     }
     case "showCart":
     case "cartCount":

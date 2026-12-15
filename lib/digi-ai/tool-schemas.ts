@@ -112,8 +112,8 @@ export const toolSchemas = {
       phone: optionalText(30),
       amount_rupees: numberArg(0.01, 100_000_000),
       method: z.preprocess(
-        (value) => (value === null || value === "" ? undefined : value),
-        z.enum(["cash", "upi", "card", "other"]).default("cash")
+        (value) => typeof value === "string" ? value.trim().toLowerCase() : value,
+        z.enum(["cash", "upi", "card", "other"])
       ),
       note: optionalText(200),
     })

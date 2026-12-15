@@ -1,7 +1,7 @@
 "use client"
 import * as React from "react"
 import { useTheme } from "next-themes"
-import { useDigiVoice } from "@/lib/digivoice/store"
+import { useDigiVoice, type AppView } from "@/lib/digivoice/store"
 import { downloadFile, invoicePdf } from "@/lib/digivoice/invoice-file"
 import { invoiceGmailUrl } from "@/lib/digivoice/gmail"
 import { detectLanguage } from "@/lib/digivoice/parser"
@@ -9,6 +9,11 @@ import {
   localPlan,
   needsPlanning,
   confirmationWord,
+  readBrowserVoicePreferences,
+  saveBrowserVoicePreferences,
+  browserVoicePreferenceKey,
+  DEFAULT_BROWSER_VOICE,
+  type BrowserVoicePreferences,
 } from "@/lib/digi-ai/voice-routing"
 import { planSchema, readOnly, type Operation } from "@/lib/digi-ai/voice-tools"
 import { preparePlan } from "@/lib/digi-ai/voice-executor"
@@ -27,14 +32,117 @@ type Proposal = {
   owner: string
 }
 
+/** Per shop/profile, per browser. No microphone or cloud activity is triggered by reading preferences. */
+export function useBrowserVoicePreferences(scope: string) {
+  const cache = React.useRef<{
+    scope: string
+    value: BrowserVoicePreferences
+  } | null>(null)
+  const [snapshot, setSnapshot] = React.useState<{
+    scope: string
+    value: BrowserVoicePreferences
+  } | null>(null)
+  const current = React.useCallback((): BrowserVoicePreferences => {
+    try {
+      if (typeof window !== "undefined")
+        return readBrowserVoicePreferences(window.localStorage, scope)
+    } catch {
+      // Keep the last verified choice when the browser temporarily blocks storage.
+    }
+    return cache.current?.scope === scope
+      ? cache.current.value
+      : DEFAULT_BROWSER_VOICE
+  }, [scope])
+  const refresh = React.useCallback(() => {
+    const next = { scope, value: current() }
+    cache.current = next
+    setSnapshot(next)
+  }, [current, scope])
+  React.useEffect(() => {
+    refresh()
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === browserVoicePreferenceKey(scope))
+        refresh()
+    }
+    window.addEventListener("storage", onStorage)
+    return () => window.removeEventListener("storage", onStorage)
+  }, [refresh, scope])
+  const update = React.useCallback(
+    (patch: Partial<BrowserVoicePreferences>) => {
+      let value: BrowserVoicePreferences
+      try {
+        value = saveBrowserVoicePreferences(window.localStorage, scope, patch)
+      } catch {
+        throw Error("Voice preferences could not be saved in this browser.")
+      }
+      const next = { scope, value }
+      cache.current = next
+      setSnapshot(next)
+      return value
+    },
+    [scope]
+  )
+
+  return {
+    preferences:
+      snapshot?.scope === scope ? snapshot.value : DEFAULT_BROWSER_VOICE,
+    current,
+    update,
+  }
+}
+
+type VoicePlanOptions = {
+  voicePreferences?: Pick<
+    ReturnType<typeof useBrowserVoicePreferences>,
+    "update"
+  >
+  getPanelMode?: () => "assistant" | "commands"
+  setPanelMode?: (mode: "assistant" | "commands") => void
+}
+const VIEW_NAMES: Record<AppView, string> = {
+  dashboard: "Dashboard",
+  counter: "Counter",
+  queue: "Order queue",
+  catalogue: "Catalogue",
+  customers: "Customers",
+  invoices: "Invoices",
+  settings: "Settings",
+  insights: "Insights",
+}
+const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 25))
+
 export function useVoicePlan(
-  reply: (message: string, tone: "success" | "info" | "error") => void
+  reply: (message: string, tone: "success" | "info" | "error") => void,
+  options?: VoicePlanOptions
 ) {
   const shop = useDigiVoice()
-  const { setTheme, theme } = useTheme()
-  const latest = React.useRef({ shop, theme })
+  const { setTheme, theme, resolvedTheme } = useTheme()
+  const latest = React.useRef({ shop, theme, resolvedTheme, options })
+  const screenHistory = React.useRef<{
+    scope: string
+    view: AppView
+    previous: AppView[]
+    goingBack?: AppView
+  }>({
+    scope: shop.historyKey,
+    view: shop.view,
+    previous: [],
+  })
   React.useLayoutEffect(() => {
-    latest.current = { shop, theme }
+    latest.current = { shop, theme, resolvedTheme, options }
+    const history = screenHistory.current
+    if (history.scope !== shop.historyKey) {
+      screenHistory.current = {
+        scope: shop.historyKey,
+        view: shop.view,
+        previous: [],
+      }
+    } else if (history.view !== shop.view) {
+      if (history.goingBack === shop.view) history.previous.pop()
+      else history.previous = [...history.previous, history.view].slice(-20)
+      history.goingBack = undefined
+      history.view = shop.view
+    }
   })
   const [proposal, setProposal] = React.useState<Proposal | null>(null)
   const [working, setWorking] = React.useState(false)
@@ -83,6 +191,23 @@ export function useVoicePlan(
           "The shop changed or this request expired. Please repeat your request."
         )
       const { state, results, effects } = plan.preview
+      for (const op of effects) {
+        const host = latest.current.options
+        if (
+          op.tool === "open_voice_panel" &&
+          (!host?.getPanelMode || !host.setPanelMode)
+        )
+          throw Error(
+            "This screen does not support switching Assistant and Commands modes."
+          )
+        if (op.tool === "voice_preferences" && !host?.voicePreferences)
+          throw Error("Spoken-reply settings are unavailable in this panel.")
+        if (
+          op.tool === "navigate_back" &&
+          !screenHistory.current.previous.length
+        )
+          throw Error("There is no previous DigiVoice screen.")
+      }
       const messages = [...results]
       if (state !== plan.before) {
         memory.current = memory.current
@@ -114,32 +239,118 @@ export function useVoicePlan(
           }
         }, "")
         if (!result.ok) throw Error(result.message)
-        if (
-          !(await live.waitForWorkspaceSave()) ||
-          !live.getWorkspaceSnapshot().voiceLogs.some((log) => log.id === plan.id)
-        )
+        if (!(await live.waitForWorkspaceSave()))
           throw Error(
             "The change is visible locally but saving is unverified. Check storage before retrying."
+          )
+        const saved = live.getWorkspaceSnapshot()
+        const changedShopFields = plan.steps.flatMap((step) =>
+          step.tool === "shop_settings"
+            ? (Object.keys(step).filter(
+                (key) => key !== "tool"
+              ) as (keyof AppState["shop"])[])
+            : []
+        )
+        if (
+          !saved.voiceLogs.some((log) => log.id === plan.id) ||
+          changedShopFields.some((key) => saved.shop[key] !== state.shop[key])
+        )
+          throw Error(
+            "The saved shop values could not be verified. Check storage before retrying."
           )
       }
       for (const op of effects) {
         try {
-          if (op.tool === "navigate" || op.tool === "set_theme") {
-            if (op.tool === "navigate") live.setView(op.view)
-            else setTheme(op.theme)
-            const applied = () =>
-              op.tool === "navigate"
-                ? latest.current.shop.view === op.view
-                : latest.current.theme === op.theme
-            for (let tries = 0; tries < 30 && !applied(); tries++)
-              await new Promise((resolve) => setTimeout(resolve, 25))
-            if (!applied())
-              throw Error("Screen or theme could not be verified.")
-            messages.push(
-              op.tool === "navigate"
-                ? "Opened " + op.view
-                : "Theme set to " + op.theme
+          if (latest.current.shop.historyKey !== plan.owner)
+            throw Error(
+              "This voice request belongs to a different shop. Repeat the request."
             )
+          if (op.tool === "navigate" || op.tool === "navigate_back") {
+            const history = screenHistory.current
+            const view =
+              op.tool === "navigate" ? op.view : history.previous.at(-1)
+            if (!view) throw Error("There is no previous DigiVoice screen.")
+            if (latest.current.shop.view === view)
+              messages.push("Already on " + VIEW_NAMES[view])
+            else {
+              if (op.tool === "navigate_back") history.goingBack = view
+              live.setView(view)
+              for (
+                let tries = 0;
+                tries < 30 && latest.current.shop.view !== view;
+                tries++
+              )
+                await delay()
+              if (latest.current.shop.view !== view) {
+                history.goingBack = undefined
+                throw Error("The screen change could not be verified.")
+              }
+              messages.push("Opened " + VIEW_NAMES[view])
+            }
+          } else if (op.tool === "open_voice_panel") {
+            const host = latest.current.options
+            const label = op.mode === "assistant" ? "Assistant" : "Commands"
+            if (host?.getPanelMode?.() === op.mode)
+              messages.push(label + " is already open.")
+            else {
+              host?.setPanelMode?.(op.mode)
+              const applied = () =>
+                latest.current.options?.getPanelMode?.() === op.mode
+              for (let tries = 0; tries < 30 && !applied(); tries++)
+                await delay()
+              if (!applied())
+                throw Error("The voice panel mode could not be verified.")
+              messages.push("Opened " + label)
+            }
+          } else if (op.tool === "voice_preferences") {
+            const host = latest.current.options?.voicePreferences
+            if (!host)
+              throw Error(
+                "Spoken-reply settings are unavailable in this panel."
+              )
+            const applied = host.update({
+              ...(op.spoken !== undefined && { spoken: op.spoken }),
+              ...(op.language !== undefined && { language: op.language }),
+            })
+            if (op.spoken !== undefined)
+              messages.push(
+                "Spoken replies " +
+                  (applied.spoken ? "enabled" : "disabled") +
+                  " in this browser."
+              )
+            if (op.language !== undefined) {
+              const label = {
+                auto: "Automatic (including Hinglish)",
+                en: "English",
+                hi: "Hindi",
+              }[applied.language]
+              messages.push(
+                "Spoken-reply language: " + label + " in this browser."
+              )
+            }
+          } else if (op.tool === "set_theme") {
+            setTheme(op.theme)
+            const applied = () => {
+              try {
+                const current = latest.current
+                return (
+                  current.theme === op.theme &&
+                  localStorage.getItem("theme") === op.theme &&
+                  !!current.resolvedTheme &&
+                  document.documentElement.classList.contains(
+                    current.resolvedTheme
+                  )
+                )
+              } catch {
+                return false
+              }
+            }
+            for (let tries = 0; tries < 30 && !applied(); tries++) await delay()
+            if (!applied())
+              throw Error(
+                "The theme may have changed, but browser storage or appearance could not be verified."
+              )
+            messages.push("Theme set to " + op.theme + " in this browser.")
           } else if (op.tool === "export_records") {
             downloadFile(
               new Blob([JSON.stringify(state[op.section] ?? [], null, 2)], {
@@ -223,7 +434,7 @@ export function useVoicePlan(
         previous.expires > Date.now()
           ? previous
           : null
-      const quick = localPlan(text)
+      const quick = localPlan(text, shop.view)
       if (
         !quick &&
         !context?.waiting &&
@@ -257,7 +468,8 @@ export function useVoicePlan(
           const data = await response.json().catch(() => null)
           if (
             data?.configured === false ||
-            (!shop.shared && (response.status === 401 || response.status === 403))
+            (!shop.shared &&
+              (response.status === 401 || response.status === 403))
           ) {
             setEnabled(false)
             return false
@@ -269,6 +481,17 @@ export function useVoicePlan(
                 : "Planner access unavailable. Check your sign-in and provider settings."
             )
           steps = planSchema.parse(data.plan)
+          if (
+            steps.some(
+              (step) =>
+                step.tool === "voice_preferences" ||
+                step.tool === "open_voice_panel" ||
+                step.tool === "navigate_back"
+            )
+          )
+            throw Error(
+              "Give the voice preference or navigation request on its own."
+            )
         }
         ctrl.signal.throwIfAborted()
         if (latest.current.shop.getWorkspaceSnapshot() !== snapshot)
@@ -289,7 +512,16 @@ export function useVoicePlan(
           reply(clarification.question, "info")
           return true
         }
-        if (!(await shop.waitForWorkspaceSave()))
+        const presentationOnly = steps.every((step) =>
+          [
+            "navigate",
+            "navigate_back",
+            "open_voice_panel",
+            "set_theme",
+            "voice_preferences",
+          ].includes(step.tool)
+        )
+        if (!presentationOnly && !(await shop.waitForWorkspaceSave()))
           throw Error("Wait for the current shop changes to save.")
         ctrl.signal.throwIfAborted()
         const plan = {

@@ -10,7 +10,7 @@
     "lint": "eslint",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/commerce.test.ts tests/retail.test.ts tests/digi-ai.test.ts tests/butler.test.ts tests/transcription.test.ts tests/voice-planner.test.ts",
+    "test": "node --import tsx --test \"tests/*.test.ts\"",
     "benchmark:voice": "node --env-file-if-exists=.env.local --import tsx tests/voice-benchmark.ts",
     "test:e2e": "playwright test",
     "test:hosted": "node tests/hosted.mjs"

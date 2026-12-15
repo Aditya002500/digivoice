@@ -265,11 +265,11 @@ TOOLS: list[dict[str, Any]] = [
                     "method": {
                         "type": "string",
                         "enum": ["cash", "upi", "card", "other"],
-                        "default": "cash",
+
                     },
                     "note": {"type": "string", "maxLength": 200},
                 },
-                "required": ["customer", "amount_rupees"],
+                "required": ["customer", "amount_rupees", "method"],
                 "additionalProperties": False,
             },
         },

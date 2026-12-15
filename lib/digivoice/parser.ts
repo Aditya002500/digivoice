@@ -740,14 +740,75 @@ export interface ParsedProductSpec {
   aliases?: string[]
 }
 
+const productCreationHead = /^(?:create|add|new|naya|register)\s+(?:a\s+)?(?:new\s+)?(?:(?:inventory|catalogue|catalog)\s+)?(?:product|item)\s+(?:named|called|name|naam)?\s*(.+)$/i
+const supplierIntroducer = String.raw`(?:supplier|vendor|distributor)(?:\s+name)?|supplied\s+by|आपूर्तिकर्ता(?:\s+(?:का|ka)\s+नाम)?|सप्लायर|विक्रेता`
+const productFieldStart = /^(?:selling\s*price|sale\s*price|mrp|price|rate|bikri\s*daam|(?:purchase|cost|buying)\s*(?:price|cost)|available\s*stock|opening\s*stock|stock\s*(?:(?:of|is|:)\s*)?\d|category|hsn|barcode|min(?:imum)?\s*stock|reorder\s*(?:level|threshold)|aliases?)\b/i
+
+function creationBody(raw: string) {
+  return productCreationHead.exec(raw.trim().replace(/[.!?।]+$/, ""))?.[1]?.trim()
+}
+
+function extractProductSupplier(body: string): { body: string; supplier?: string } | null {
+  const markers = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])(?:${supplierIntroducer})(?![\\p{L}\\p{M}\\p{N}])`, "giu")
+  if (body.length > 4096) return null
+  const matches = [...body.matchAll(markers)]
+  // Distinguish label-like product names from an explicit supplier field.
+  const marker = matches.find((match) => {
+    if (match.index === 0) return false
+    const prefix = body.slice(0, match.index)
+    const tail = body.slice(match.index + match[0].length)
+    return /[,;]|(?:^|\s)(?:with|and|aur)\s*$/i.test(prefix) ||
+      /(?:at|for|price|rate|stock)\s*(?:is\s+)?(?:₹\s*)?[0-9०-९]/i.test(prefix) ||
+      /^(?:supplied\s+by)|(?:name|नाम)$/i.test(match[0]) ||
+      /^\s*(?:is\b|है|[:=])/iu.test(tail)
+  })
+  if (!marker) return { body }
+  const afterMarker = marker.index + marker[0].length
+  const tail = body.slice(afterMarker)
+  const connector = /^(?:\s*(?:(?:is\b|है(?![\p{L}\p{M}])|[:=])\s*)?)/iu.exec(tail)?.[0] ?? ""
+  const start = afterMarker + connector.length
+  const value = body.slice(start)
+  const closingQuote = value[0] === '"' ? '"' : value[0] === "“" ? "”" : undefined
+  let end: number
+  let supplier: string
+  if (closingQuote) {
+    const closing = value.indexOf(closingQuote, 1)
+    if (closing < 0) return null
+    supplier = value.slice(1, closing).trim()
+    end = start + closing + 1
+    const rest = body.slice(end).trimStart()
+    if (rest && !/^[,;]/.test(rest) && !productFieldStart.test(rest.replace(/^(?:and|aur)\s+/i, "")))
+      return null
+  } else {
+    const comma = value.search(/[,;]/)
+    const nextField = [...value.matchAll(/\s+(?=\S)/g)].find((space) =>
+      productFieldStart.test(value.slice(space.index + space[0].length).replace(/^(?:and|aur)\s+/i, ""))
+    )?.index ?? value.length
+    const secondSupplier = matches.find((match) => match.index > start &&
+      /(?:^|\s)(?:and|aur|with)\s*$/i.test(body.slice(start, match.index)))
+    const length = Math.min(comma < 0 ? value.length : comma, nextField,
+      secondSupplier ? secondSupplier.index - start : value.length)
+    end = start + length
+    supplier = value.slice(0, length).trim()
+  }
+  if (!supplier || supplier.length > 120 || /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/u.test(supplier) ||
+    !/[\p{L}\p{N}]/u.test(supplier) ||
+    matches.some((match) => match.index >= end && match !== marker)
+  ) return null
+
+  // Keep one dedicated supplier value: field-like words inside this span don't
+  // enter the price, inventory, category, barcode or alias parsers.
+  const prefix = body.slice(0, marker.index).replace(/\s+(?:and|aur|with)\s*$/i, "")
+  return { body: `${prefix} ${body.slice(end)}`.trim(), supplier }
+}
+
 /** Parse structured or natural product creation parameters from English/Hinglish text. */
 export function parseProductCreation(raw: string): ParsedProductSpec | null {
-  const clean = raw.trim().replace(/[.!?।]+$/, "")
-  const head = /^(?:create|add|new|naya|register)\s+(?:a\s+)?(?:new\s+)?(?:(?:inventory|catalogue|catalog)\s+)?(?:product|item)\s+(?:named|called|name|naam)?\s*(.+)$/i.exec(
-    clean
-  )
-  if (!head?.[1]) return null
-  const body = head[1].trim()
+  const original = creationBody(raw)
+  if (!original) return null
+  const separated = extractProductSupplier(original)
+  if (!separated) return null
+  const { body, supplier } = separated
   const simple = /^(.+?)\s+(?:at|for|@)\s*(?:₹|rs\.?\s*)?(\d+(?:\.\d{1,2})?)(?:\s*(?:₹|rs\.?|rupees?|rupaye?))?\s*(?:per|\/)\s*([a-z]+)$/i.exec(
     body
   )
@@ -759,10 +820,11 @@ export function parseProductCreation(raw: string): ParsedProductSpec | null {
       name: simple[1].trim(),
       unit,
       pricePaise,
+      ...(supplier !== undefined && { supplier }),
     }
   }
 
-  const nameMatch = /^([^,;]+?)(?:\s*,|\s*;|\s+(?:selling\s*price|sale\s*price|mrp|price|rate|bikri\s*daam|purchase\s*(?:price|cost)|cost\s*(?:price)?|buying\s*price|available\s*stock|opening\s*stock|stock|category|hsn|barcode|min(?:imum)?\s*stock|reorder\s*(?:level|threshold)|supplier|alias|aliases|with|at|for|@)\b|$)/i.exec(
+  const nameMatch = /^([^,;]+?)(?:\s*,|\s*;|\s+(?:selling\s*price|sale\s*price|mrp|price|rate|bikri\s*daam|purchase\s*(?:price|cost)|cost\s*(?:price)?|buying\s*price|available\s*stock|opening\s*stock|stock|category|hsn|barcode|min(?:imum)?\s*stock|reorder\s*(?:level|threshold)|alias|aliases|with|at|for|@)\b|$)/i.exec(
     body
   )
   const name = nameMatch?.[1]?.trim() ?? ""
@@ -807,9 +869,6 @@ export function parseProductCreation(raw: string): ParsedProductSpec | null {
   const minMatch = /\b(?:min(?:imum)?\s*stock|reorder\s*(?:level|threshold))\s*(?:of|is|:|=)?\s*(\d+(?:\.\d{1,3})?)/i.exec(
     body
   )
-  const supplierMatch = /\bsupplier\s*(?:name|is|:|=)?\s*([^,;]+?)(?:\s*,|\s*;|\s+(?:selling|price|cost|purchase|stock|category|hsn|barcode|min|minimum|reorder|alias)|$)/i.exec(
-    body
-  )
   const aliasMatch = /\balias(?:es)?\s*(?:is|are|:|=)?\s*([^;]+?)(?:\s+(?:selling|price|cost|purchase|stock|category|hsn|barcode|min|minimum|reorder|supplier)|$)/i.exec(
     body
   )
@@ -834,7 +893,7 @@ export function parseProductCreation(raw: string): ParsedProductSpec | null {
     ...(hsnMatch?.[1] ? { hsn: hsnMatch[1].trim() } : {}),
     ...(barcodeMatch?.[1] ? { barcode: barcodeMatch[1] } : {}),
     ...(minMatch?.[1] ? { minimumStock: Number(minMatch[1]) } : {}),
-    ...(supplierMatch?.[1] ? { supplier: supplierMatch[1].trim() } : {}),
+    ...(supplier !== undefined && { supplier }),
     ...(aliases?.length ? { aliases } : {}),
   }
 }
@@ -848,6 +907,7 @@ export function parseCommand(
   }
 ): ParsedCommand {
   raw = stripWakePhrase(raw)
+  const originalText = raw
   const language = detectLanguage(raw)
   const words: Record<string, string> = {
     "एक":"ek","दो":"do","तीन":"teen","चार":"chaar","पाँच":"paanch","पांच":"paanch","छह":"chhe","सात":"saat","आठ":"aath","नौ":"nau","दस":"das","पंद्रह":"pandrah","बीस":"bees","पचास":"pachaas","सौ":"sau","आधा":"aadha","डेढ़":"dedh","ढाई":"dhai","सवा":"sawa","पौने":"paune","साढ़े":"sadhe",
@@ -982,6 +1042,10 @@ export function parseCommand(
 
   const productSpec = parseProductCreation(raw)
   if (productSpec) {
+    const spokenBody = creationBody(originalText)
+    const originalSupplier = spokenBody ? extractProductSupplier(spokenBody) : undefined
+    if (originalSupplier === null) return clarify("Specify one valid supplier name.")
+
     return {
       ...base,
       intent: "CREATE_PRODUCT",
@@ -995,7 +1059,7 @@ export function parseCommand(
       hsn: productSpec.hsn,
       barcode: productSpec.barcode,
       minimumStock: productSpec.minimumStock,
-      supplier: productSpec.supplier,
+      supplier: originalSupplier?.supplier ?? productSpec.supplier,
       aliases: productSpec.aliases,
       confidence: 0.95,
     }

@@ -8,6 +8,7 @@ import { dateKeyInIst } from "@/lib/digi-ai/periods"
 import { matchDeliveryReport } from "./delivery"
 import { downloadFile } from "./invoice-file"
 import { invoiceGmailUrl } from "./gmail"
+import { captureApproval, takeApproval, waitForApprovedSave, reconcileApprovedTenders, sameReviewedLedger, type StoreApproval } from "./store-confirmation"
 
 import {
 
@@ -308,7 +309,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
   const stateRef = React.useRef(state)
   const [hydrated, setHydrated] = React.useState(false)
   const [view, setView] = React.useState<AppView>("dashboard")
-  const [confirmation, setConfirmation] = React.useState<ConfirmationRequest | null>(null)
+  const [confirmation, setConfirmationView] = React.useState<ConfirmationRequest | null>(null)
   const [lastOutcome, setLastOutcome] = React.useState<CommandOutcome | null>(null)
   const [notice, setNotice] = React.useState<AppNotice | null>(null)
 
@@ -328,6 +329,11 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
   const workspaceOwner = React.useRef<string | null>(null)
   const revision = React.useRef(0)
   const saved = React.useRef<AppState | null>(null)
+  const pendingApproval = React.useRef<StoreApproval<ConfirmationRequest, AppState> | null>(null)
+  const setConfirmation = React.useCallback((request: ConfirmationRequest | null) => {
+    pendingApproval.current = request ? captureApproval(request, stateRef.current, Date.now(), sameReviewedLedger) : null
+    setConfirmationView(request ? structuredClone(request) : null)
+  }, [])
   const saving = React.useRef(false)
   const [storageError, setStorageError] = React.useState("")
   const [retry, setRetry] = React.useState(0)
@@ -2162,12 +2168,6 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
         }
       }
 
-      if (outcome.confirmation) {
-        setConfirmation(outcome.confirmation)
-      } else {
-        setConfirmation(null)
-      }
-
       const status: VoiceCommandLog["status"] = outcome.confirmation
         ? "AWAITING_CONFIRMATION"
         : outcome.ok
@@ -2197,18 +2197,28 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       }
 
       commit(next)
+      setConfirmation(outcome.confirmation ?? null)
       setLastOutcome(outcome)
       notify(outcome.reply, outcome.ok ? "success" : outcome.confirmation ? "info" : "error")
       return outcome
     },
-    [commit, notify, createOrder, switchOrder]
+    [commit, notify, createOrder, switchOrder, setConfirmation]
   )
+
+  const waitForWorkspaceSave = React.useCallback(async () => {
+    const deadline = Date.now() + 8_000
+    while (saved.current !== stateRef.current && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return saved.current === stateRef.current
+  }, [])
 
   const confirmAction = React.useCallback(
     async (approved: boolean,tenders?:Tender[]): Promise<CommandOutcome | null> => {
-      const pending = confirmation
-      if (!pending) return null
-      setConfirmation(null)
+      const approval = takeApproval(pendingApproval)
+      if (!approval) return null
+      const pending = approval.request
+      setConfirmationView(null)
       const now = new Date().toISOString()
       let outcome: CommandOutcome = {
         ok: false,
@@ -2234,11 +2244,16 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
           ok: false,
           reply: "Action cancelled. Nothing was changed.",
         }
+      } else if (!approval.matches(stateRef.current)) {
+        outcome = { ...outcome, reply: "The workspace changed or the review expired. Review the action again before confirming." }
       } else if (pending.action === "FINALIZE_ORDER" && pending.orderId) {
         const result = markReady(pending.orderId)
         outcome = { ...outcome, ok: result.ok, reply: result.message }
       } else if (pending.action === "GENERATE_INVOICE" && pending.orderId) {
-        const result = createInvoiceFor(stateRef.current, pending.orderId,tenders??pending.tenders)
+        const reconciled = reconcileApprovedTenders(pending.tenders, tenders)
+        const result = reconciled.ok
+          ? createInvoiceFor(stateRef.current, pending.orderId, reconciled.tenders)
+          : { error: "The payment amounts or methods changed. Review the split payment again before billing.", invoice: undefined, state: stateRef.current }
         if (result.error || !result.invoice) {
           outcome = { ...outcome, ok: false, reply: result.error ?? "Could not generate invoice." }
         } else {
@@ -2298,6 +2313,8 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
         }
       }
 
+      if (pending.action !== "SEND_INVOICE") outcome = await waitForApprovedSave(outcome, waitForWorkspaceSave)
+
       const log: VoiceCommandLog = {
         id: uid("vc"),
         raw: approved ? "confirm" : "cancel",
@@ -2317,11 +2334,10 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
         voiceLogs: [log, ...stateRef.current.voiceLogs],
       })
       setLastOutcome(outcome)
-      setConfirmation(null)
       notify(outcome.reply, outcome.ok ? "success" : "info")
       return outcome
     },
-    [commit, confirmation, notify, markReady, openInvoiceInGmail]
+    [commit, notify, markReady, openInvoiceInGmail, waitForWorkspaceSave]
   )
 
   const requestConfirmation = React.useCallback(
@@ -2398,7 +2414,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       setConfirmation(confirmation)
       return confirmation
     },
-    [notify]
+    [notify, setConfirmation]
   )
 
   const answerQuestion = React.useCallback(
@@ -2627,14 +2643,6 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
   const getWorkspaceRevision = React.useCallback(() => revision.current, [])
   const getWorkspaceOwner = React.useCallback(() => workspaceOwner.current, [])
   const getWorkspaceSnapshot = React.useCallback(() => stateRef.current, [])
-  const waitForWorkspaceSave = React.useCallback(async () => {
-    const deadline = Date.now() + 8_000
-    while (saved.current !== stateRef.current && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
-    return saved.current === stateRef.current
-  }, [])
-
   const adoptWorkspace = React.useCallback(
     (nextRevision: number, snapshotState: AppState) => {
       const next = normalizeAppState(snapshotState)

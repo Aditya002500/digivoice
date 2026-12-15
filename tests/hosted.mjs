@@ -2,6 +2,7 @@ import { chromium } from "@playwright/test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import { randomUUID } from "node:crypto"
+import { createAssistantInvoice } from "./hosted-assistant.mjs"
 const base = process.env.TEST_MAIL_DIR
 const origin = process.env.TEST_APP_URL
 if (
@@ -94,30 +95,17 @@ async function mailLink(email, kind) {
         },
         { method, path, body }
       )
-    const input = page.getByRole("textbox", { name: "Editable transcript" })
-    for (const cmd of [
-      "new order for Meera",
-      "add 2 kg rice",
-      "mark ready",
-      "generate invoice",
-    ]) {
-      await input.fill(cmd)
-      await input.press("Enter")
-      await delay(140)
+    const readWorkspace = async () => {
+      const [code, body] = await api("GET", "/api/workspace")
+      assert.equal(code, 200, "Authenticated workspace read")
+      return JSON.parse(body)
     }
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Generate invoice" })
-      .click()
-    let w
-    for (let i = 0; i < 30; i++) {
-      w = JSON.parse((await api("GET", "/api/workspace"))[1])
-      if (w.snapshot?.invoices.length) break
-      await delay(150)
-    }
+    const b = await createAssistantInvoice(
+      page,
+      async () => (await readWorkspace()).snapshot
+    )
+    const w = await readWorkspace()
     assert.equal(w.snapshot.invoices.length, 1)
-    const b = w.snapshot.invoices[0]
-    assert.equal(b.totalPaise, 19950)
     await page
       .getByRole("navigation", { name: "Main", exact: true })
       .getByRole("button", { name: /Order queue/ })

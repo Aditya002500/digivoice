@@ -2,13 +2,14 @@ import { createSeedState } from "../lib/digivoice/seed"
 import type { AppState } from "../lib/digivoice/types"
 import { expect, test } from "@playwright/test"
 
-test("Digi opens directly without Commands tab and handles Hey Digi commands", async ({
+test("Digi opens in Assistant by default and handles Hey Digi commands", async ({
   page,
 }) => {
   await page.goto("/")
 
   await expect(page.getByRole("heading", { name: "Digi", exact: true })).toBeVisible()
-  await expect(page.getByRole("tab", { name: "Commands" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Assistant", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByRole("button", { name: "Commands", exact: true })).toBeVisible()
   await expect(page.getByRole("textbox", { name: "Editable transcript" })).toHaveCount(0)
   await expect(
     page.getByRole("button", { name: "Record a question for Digi" })

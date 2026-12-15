@@ -526,8 +526,9 @@ export function applyWriteTool(
       )
     }
     const rawMethod = text(args.method).toLowerCase()
-    if(rawMethod&&!["cash","upi","card","other"].includes(rawMethod))return writeFailure("Invalid method.")
-    const method=(rawMethod||"cash") as Payment["method"]
+    if (!["cash", "upi", "card", "other"].includes(rawMethod))
+      return writeFailure("Specify the payment method: cash, UPI, card, or other.")
+    const method = rawMethod as Payment["method"]
     let next
     try{
       next=collect(state,customerKey(customer.name,customer.phone),[{amountPaise,method}],undefined,"voice",now)

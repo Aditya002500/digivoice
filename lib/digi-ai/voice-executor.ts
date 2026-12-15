@@ -61,7 +61,9 @@ function matchCustomer<T extends { name?: string; customerName?: string }>(
   if (!allowFirstWord) return []
   const token = query.trim().toLowerCase()
   if (token.length < 3 || token.includes(" ")) return []
-  return rows.filter((row) => sameNameOrPhonetic(nameOf(row).split(/\s+/)[0] ?? "", query))
+  return rows.filter((row) =>
+    sameNameOrPhonetic(nameOf(row).split(/\s+/)[0] ?? "", query)
+  )
 }
 function matches(p: Product, key: string, phonetic = false) {
   return [p.name, ...p.aliases, p.barcode ?? ""].some((n) =>
@@ -148,7 +150,10 @@ function report(s: AppState, op: Extract<Operation, { tool: "report" }>) {
       const matched = op.query
         ? matchCustomer(allProfiles, op.query)
         : allProfiles
-      const customer = one(matched.length ? matched : allProfiles.filter((c) => includes(c.name)), "customer")
+      const customer = one(
+        matched.length ? matched : allProfiles.filter((c) => includes(c.name)),
+        "customer"
+      )
       return lines(
         customer.purchases.map(
           (p) =>
@@ -217,7 +222,16 @@ export function preparePlan(base: AppState, input: Operation[]) {
   const results: string[] = []
   const effects: Extract<
     Operation,
-    { tool: "navigate" | "set_theme" | "invoice_file" | "export_records" }
+    {
+      tool:
+        | "navigate"
+        | "navigate_back"
+        | "open_voice_panel"
+        | "set_theme"
+        | "voice_preferences"
+        | "invoice_file"
+        | "export_records"
+    }
   >[] = []
   let newBill = ""
   for (const op of steps) {
@@ -230,7 +244,14 @@ export function preparePlan(base: AppState, input: Operation[]) {
         break
       case "set_theme":
       case "navigate":
+      case "navigate_back":
+      case "open_voice_panel":
       case "export_records":
+        effects.push(op)
+        break
+      case "voice_preferences":
+        if (op.spoken === undefined && op.language === undefined)
+          throw Error("Which voice preference should change?")
         effects.push(op)
         break
       case "invoice_file": {
@@ -270,7 +291,28 @@ export function preparePlan(base: AppState, input: Operation[]) {
               : o
           ),
         }
-        results.push("Shop settings · " + Object.keys(patch).join(", "))
+        results.push(
+          "Shop settings · " +
+            Object.entries(patch)
+              .map(([field, value]) => {
+                const labels: Record<string, string> = {
+                  name: "Shop name",
+                  ownerName: "Owner name",
+                  address: "Shop address",
+                  email: "Shop email",
+                  phone: "Shop phone",
+                  gstin: "GSTIN",
+                  upiId: "UPI ID",
+                  invoicePrefix: "Invoice prefix",
+                  taxLabel: "Tax label",
+                  taxPercent: "Tax percent",
+                  notes: "Shop notes",
+                  maxActiveCarts: "Active cart limit",
+                }
+                return (labels[field] ?? field) + ": " + String(value)
+              })
+              .join("; ")
+        )
         break
       }
       case "create_product": {
@@ -290,8 +332,12 @@ export function preparePlan(base: AppState, input: Operation[]) {
           aliases: op.aliases ?? [],
           barcode: op.barcode,
           hsn: op.hsn ?? "—",
-          ...(op.minimumStock !== undefined ? { minimumStock: op.minimumStock } : {}),
-          ...(op.reorderLevel !== undefined ? { reorderLevel: op.reorderLevel } : {}),
+          ...(op.minimumStock !== undefined
+            ? { minimumStock: op.minimumStock }
+            : {}),
+          ...(op.reorderLevel !== undefined
+            ? { reorderLevel: op.reorderLevel }
+            : {}),
           ...(op.supplier ? { supplier: op.supplier } : {}),
           pricePaise: money(op.price),
           costPaise: op.cost === undefined ? undefined : money(op.cost),
@@ -479,7 +525,9 @@ export function preparePlan(base: AppState, input: Operation[]) {
                   deliveryOnly ? o.status !== "CANCELLED" : active(o)
                 )
                 const byCode = eligible.filter((o) => same(o.code, targetKey))
-                return byCode.length ? byCode : matchCustomer(eligible, targetKey)
+                return byCode.length
+                  ? byCode
+                  : matchCustomer(eligible, targetKey)
               })(),
               targetKey
             )
@@ -575,8 +623,9 @@ export function preparePlan(base: AppState, input: Operation[]) {
                 ? converted!
                 : Math.max(
                     0,
-                    Math.round((line.quantity - (converted ?? line.quantity)) * 1000) /
-                      1000
+                    Math.round(
+                      (line.quantity - (converted ?? line.quantity)) * 1000
+                    ) / 1000
                   )
             const items = cart.items.flatMap((i) =>
               i.id !== line.id ? [i] : quantity > 0 ? [{ ...i, quantity }] : []
@@ -643,7 +692,9 @@ export function preparePlan(base: AppState, input: Operation[]) {
         )
         const byPhone = allProfiles.filter((c) => c.phone === op.customer)
         const c = one(
-          byPhone.length ? byPhone : matchCustomer(allProfiles, op.customer, true),
+          byPhone.length
+            ? byPhone
+            : matchCustomer(allProfiles, op.customer, true),
           op.customer
         )
         state = collect(

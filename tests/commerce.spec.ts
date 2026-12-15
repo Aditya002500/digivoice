@@ -58,6 +58,7 @@ test("assistant split checkout, invoice settlement and return survive reload", a
   expect(
     s.payments.filter((p) => p.invoiceId === bill.id).map((p) => p.amountPaise)
   ).toEqual([2000, 10000])
+  expect(s.payments.find((payment) => payment.invoiceId === bill.id && payment.method === "upi")?.reference).toBe("TEST123")
   expect(s.products.find((p) => p.id === "p-milk")!.stock).toEqual(50)
   await nav(page, "Invoices")
   await page.getByLabel("Search invoices").fill(bill.number)
@@ -268,20 +269,20 @@ test("Digi applies cart actions, keeps holds idempotent and protects unrelated i
 
 test("Digi creates a catalogue item and opens the requested sections", async ({ page }) => {
   const input = page.getByPlaceholder("Ask Digi — sales, stock, bills or commands")
-  const say = async (text: string) => {
+  const say = async (text: string, writesRecords = true) => {
     await input.fill(text)
     await input.press("Enter")
-    await expect.poll(async () => (await state(page)).voiceLogs[0]?.edited).toBe(text.replace(/^Hey Digi,\s*/i, ""))
+    if (writesRecords) await expect.poll(async () => (await state(page)).voiceLogs[0]?.edited).toBe(text.replace(/^Hey Digi,\s*/i, ""))
     await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
   }
-  await say("Hey Digi, add a new inventory item saffron flakes at 45 per kg")
+  await say("Hey Digi, add a new inventory item saffron flakes at 45 per kg, supplied by Green Valley Farms")
   const product = (await state(page)).products[0]
-  expect(product).toMatchObject({ name: "saffron flakes", pricePaise: 4500, unit: "kg", stock: 0 })
+  expect(product).toMatchObject({ name: "saffron flakes", pricePaise: 4500, unit: "kg", stock: 0, supplier: "Green Valley Farms" })
   for (const [text, view] of [
     ["show inventory", "Catalogue"], ["show invoices", "Invoices"], ["show customers", "Customers"],
     ["show orders", "Order queue"], ["show dashboard", "Dashboard"], ["open counter", "Counter"],
   ]) {
-    await say(text)
+    await say(text, false)
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: new RegExp("^" + view) })).toHaveAttribute("aria-current", "page")
   }
   await say("Hey Digi, create a new cart for Maya and add 2 kg rice")

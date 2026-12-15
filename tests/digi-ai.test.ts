@@ -80,7 +80,7 @@ test("tool arguments are normalised and unknown payment fields are rejected", ()
   const parsed = parseToolArguments("record_customer_payment", {
     customer: "  Anil Gupta ",
     amount_rupees: "500.50",
-    method: "",
+    method: " CASH ",
     note: "   ",
   })
   assert.equal(parsed.ok, true)
@@ -189,7 +189,7 @@ test("voice payments use rupees and cannot exceed the customer's outstanding", (
 
   const overpay = applyWriteTool(
     "record_customer_payment",
-    { customer: "Meena", amount_rupees: 1_000_000 },
+    { customer: "Meena", amount_rupees: 1_000_000, method: "cash" },
     seed
   )
   assert.equal(overpay.ok, false)
@@ -212,7 +212,7 @@ test("confirmation previews show the money and block unsafe payments", () => {
     {
       id: "proposal",
       name: "record_customer_payment",
-      arguments: { customer: "Meena", amount_rupees: 1_000_000 },
+      arguments: { customer: "Meena", amount_rupees: 1_000_000, method: "cash" },
     },
     seed
   )
@@ -1010,4 +1010,13 @@ test("an unchanged review forwards the exact account and revision, but an unsave
     await authorizeReviewedWrite(review, () => original, async () => false, () => 101),
     { ok: false, code: "storage" }
   )
+})
+
+test("a proposed or direct payment cannot invent a missing payment method", () => {
+  const payment = { customer: "Meena", amount_rupees: 5 }
+  assert.equal(parseToolArguments("record_customer_payment", payment).ok, false)
+  assert.equal(parseToolArguments("record_customer_payment", { ...payment, method: "" }).ok, false)
+  const result = applyWriteTool("record_customer_payment", payment, seed)
+  assert.equal(result.ok, false)
+  if (!result.ok) assert.match(result.error, /method/)
 })
