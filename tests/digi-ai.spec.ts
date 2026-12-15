@@ -1,3 +1,5 @@
+import { createSeedState } from "../lib/digivoice/seed"
+import type { AppState } from "../lib/digivoice/types"
 import { expect, test } from "@playwright/test"
 
 test("Digi opens directly without Commands tab and handles Hey Digi commands", async ({
@@ -20,9 +22,13 @@ test("Digi opens directly without Commands tab and handles Hey Digi commands", a
 
   await input.fill("Make a cart for Aditya and add 1 packet of milk.")
   await input.press("Enter")
-  await expect(
-    page.getByRole("region", { name: "Digi" }).getByText(/New cart opened for Aditya/i)
-  ).toBeVisible()
+  await expect.poll(async () => {
+    const data = await page.evaluate<AppState>(() =>
+      JSON.parse(localStorage.getItem("digivoice.state.v1")!).state
+    )
+    return data.orders.find((order) => order.customerName === "Aditya")
+      ?.items.find((item) => item.productId === "p-milk")?.quantity
+  }).toBe(1)
 
   await page.getByRole("button", { name: "Speak to Digi" }).click()
   await expect(input).not.toBeVisible()
@@ -275,50 +281,135 @@ test("demo skips authenticated planner POST and handles Make a cart locally", as
       return route.fulfill({ json: { configured: true, requiresAuth: true } })
     throw new Error("Unauthenticated /demo must not POST to /api/digi-ai/plan when auth is required")
   })
+  const seed = createSeedState()
+  seed.shop.maxActiveCarts = 10
+  await page.addInitScript((state) => {
+    const key = "digivoice.public-demo.v1"
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ state }))
+  }, seed)
   await page.goto("/demo")
+  const state = () => page.evaluate<AppState>(() =>
+    JSON.parse(localStorage.getItem("digivoice.public-demo.v1")!).state
+  )
   await page.getByRole("button", { name: "Mute spoken replies" }).click()
   const input = page.getByPlaceholder(
     "Ask Digi — sales, stock, bills or commands"
   )
   const digi = page.getByRole("region", { name: "Digi" })
+  await input.fill("Add 2kg milk")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect(
+    digi.getByText(/Amul Taaza Milk is sold by the packet, not kg/i).first()
+  ).toBeVisible()
+
+  await input.fill("Add a cart for Aditya.")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect.poll(async () => (await state()).orders.filter((o) => o.customerName === "Aditya" && o.status === "DRAFT").length).toBe(1)
+  await expect(page.getByRole("button", { name: /Aditya/i })).toBeVisible()
+
+  await input.fill("Add 2 kg Amul milk to Aditya's cart.")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect(
+    digi.getByText(/Amul Taaza Milk is sold by the packet, not kg/i).nth(1)
+  ).toBeVisible()
+
+  await input.fill("Add 2 kg Amul fresh milk to Aditya's cart.")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect(
+    digi.getByText(/Amul Taaza Milk is sold by the packet, not kg/i).nth(2)
+  ).toBeVisible()
+
+  await input.fill("Add a new card for Rahul.")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect.poll(async () => (await state()).orders.filter((o) => o.customerName === "Rahul" && o.status === "DRAFT").length).toBe(1)
+  await expect(page.getByRole("button", { name: /Rahul/i })).toBeVisible()
+
+  await input.fill("Add a name card for Rahul for men.")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  expect((await state()).orders.find((order) => order.customerName === "Rahul" && order.status === "DRAFT")?.items).toHaveLength(0)
+
+  await input.fill("Add a new card for Rahul for milk.")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect(digi.getByText(/how many packets of amul taaza milk/i)).toBeVisible()
+
   await input.fill("Make a cart for Aditya and add 1 kg of milk.")
   await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
   await expect(
-    digi.getByText(/Amul Taaza Milk is sold by the packet, not kg/i)
+    digi.getByText(/Amul Taaza Milk is sold by the packet, not kg/i).nth(3)
   ).toBeVisible()
   await input.fill("Make a cart for Aditya and add 1 packet of milk.")
   await input.press("Enter")
-  await expect(digi.getByText(/New cart opened for Aditya/i)).toBeVisible()
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect.poll(async () => {
+    const ledger = await state()
+    const carts = ledger.orders.filter((o) => o.customerName === "Aditya" && o.status === "DRAFT")
+    return carts.map((o) => ({
+      active: o.id === ledger.activeOrderId,
+      milk: o.items.find((i) => i.productId === "p-milk")?.quantity,
+    }))
+  }).toEqual([{ active: true, milk: 1 }])
   await expect(page.getByRole("button", { name: /Aditya/i })).toBeVisible()
 
   await input.fill("Add 2 kg Basmati Rice.")
   await input.press("Enter")
-  await expect(digi.getByText(/Basmati Rice added/i)).toBeVisible()
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect.poll(async () =>
+    (await state()).orders.find((o) => o.customerName === "Aditya" && o.status === "DRAFT")
+      ?.items.find((i) => i.productId === "p-basmati")?.quantity
+  ).toBe(2)
 
   await input.fill("Add 500 g Basmati Rice.")
   await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
   await expect(digi.getByText(/2\.5 kg/i).first()).toBeVisible()
 
   await input.fill("Reduce Basmati Rice by 500 grams.")
   await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
   await expect(digi.getByText(/2 kg of Basmati Rice remain/i)).toBeVisible()
 
   await input.fill("Remove Basmati Rice from the cart.")
   await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
   await expect(digi.getByText(/Basmati Rice has been removed/i)).toBeVisible()
 
   await input.fill(
     "Add a new product named Organic Honey, selling price 350 rupees per unit, purchase price 250 rupees, available stock 20 units, category groceries"
   )
   await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
   await expect(digi.getByText(/Organic Honey added to the catalogue/i)).toBeVisible()
 
   await input.fill("Remove Aditya's cart.")
   await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
   await expect(
     page.getByRole("group", { name: "Confirm shop action" }).getByText(/Remove Aditya's cart\?/i)
   ).toBeVisible()
   await page.getByRole("button", { name: "Confirm shop action" }).click()
   await expect(digi.getByText(/Aditya's cart was removed/i)).toBeVisible()
   await expect(page.getByRole("button", { name: /Aditya/i })).toHaveCount(0)
+
+  await input.fill("Add a cart for Imran Khan.")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect(page.getByRole("button", { name: /Imran Khan/i })).toBeVisible()
+
+  await input.fill("deletes imarn khan cart")
+  await input.press("Enter")
+  await expect(page.getByRole("button", { name: "Record a question for Digi" })).toBeEnabled()
+  await expect(
+    page.getByRole("group", { name: "Confirm shop action" }).getByText(/Remove Imran Khan's cart\?/i)
+  ).toBeVisible()
+  await page.getByRole("button", { name: "Confirm shop action" }).click()
+  await expect(digi.getByText(/Imran Khan's cart was removed/i)).toBeVisible()
+  await expect(page.getByRole("button", { name: /Imran Khan/i })).toHaveCount(0)
 })

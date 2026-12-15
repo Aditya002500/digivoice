@@ -681,3 +681,101 @@ test("rich product creation, modification, waste, nav and theme work cleanly", (
     theme: "dark",
   })
 })
+
+test("butler handles add cart/card phrasings, fresh milk alias, and ignores payment/guard cards", () => {
+  const localNow = new Date("2026-06-15T10:00:00.000Z").getTime()
+  const freshShop: AppState = { ...emptyState(), products }
+
+  assert.deepEqual(planButlerTurn("Add a cart for Aditya.", freshShop, undefined, localNow)?.action, {
+    type: "newCart",
+    name: "Aditya",
+  })
+  assert.deepEqual(planButlerTurn("Add a new card for Rahul.", freshShop, undefined, localNow)?.action, {
+    type: "newCart",
+    name: "Rahul",
+  })
+  assert.deepEqual(planButlerTurn("Add a name card for Rahul for men.", freshShop, undefined, localNow)?.action, {
+    type: "newCart",
+    name: "Rahul",
+  })
+  assert.deepEqual(planButlerTurn("Add a new card for Rahul.", shop, undefined, localNow)?.action, {
+    type: "switchCart",
+    id: "ORD-101",
+  })
+
+  const milkCardTurn = planButlerTurn("Add a new card for Rahul for milk.", freshShop, undefined, localNow)
+  assert.ok(milkCardTurn)
+  assert.deepEqual(milkCardTurn.action, {
+    type: "newCart",
+    name: "Rahul",
+  })
+  assert.match(milkCardTurn.message, /how many packets of amul taaza milk/i)
+
+  const adityaShop: AppState = {
+    ...shop,
+    orders: [...shop.orders, order("ORD-108", "Aditya", "DRAFT", [])],
+  }
+  const freshMilkTurn = planButlerTurn(
+    "Add 2 kg Amul fresh milk to Aditya's cart.",
+    adityaShop,
+    undefined,
+    localNow
+  )
+  assert.ok(freshMilkTurn)
+  assert.equal(freshMilkTurn.action?.type, "command")
+  if (freshMilkTurn.action?.type === "command") {
+    const parsed = parseCommand(freshMilkTurn.action.command, {
+      products,
+      orders: adityaShop.orders,
+      activeOrderId: "ORD-108",
+    })
+    assert.equal(parsed.intent, "ADD_ITEM")
+    assert.equal(parsed.productId, "p-milk")
+    assert.equal(parsed.productName, "Amul Taaza Milk")
+    assert.equal(parsed.quantity, 2)
+    assert.equal(parsed.unit, "kg")
+    assert.equal(parsed.orderId, "ORD-108")
+  }
+
+  const imranShop: AppState = {
+    ...shop,
+    orders: [...shop.orders, order("ORD-109", "Imran Khan", "DRAFT", [])],
+  }
+  const deleteImran = planButlerTurn("deletes imarn khan cart", imranShop, undefined, localNow)
+  assert.ok(deleteImran)
+  assert.deepEqual(deleteImran.action, { type: "cancelCart", id: "ORD-109" })
+  assert.match(deleteImran.confirmation ?? "", /Remove Imran Khan's cart\?/i)
+
+  const deleteCurrent = planButlerTurn("Delete the cart", imranShop, undefined, localNow)
+  assert.ok(deleteCurrent)
+  assert.deepEqual(deleteCurrent.action, { type: "cancelCart", id: cart.id })
+
+  assert.equal(planButlerTurn("Rahul paid through card.", shop, undefined, localNow)?.request.intent, "payment")
+  assert.equal(planButlerTurn("Show my guard schedule.", shop, undefined, localNow), null)
+})
+
+test("scaling an absent or unknown product cannot modify another cart line", () => {
+  const parserContext = {
+    products: shop.products,
+    orders: shop.orders,
+    activeOrderId: cart.id,
+  }
+  for (const phrase of ["Double the milk quantity", "Double the kumquat quantity"]) {
+    assert.equal(planButlerTurn(phrase, shop, undefined, now)?.action, undefined, phrase)
+    assert.equal(parseCommand(phrase, parserContext).intent, "NEEDS_CLARIFICATION", phrase)
+  }
+  assert.equal(parseCommand("Double it", parserContext).quantity, 4)
+})
+
+test("open-and-add selects only a unique editable cart and rejects a mixed invalid batch", () => {
+  const phrase = "Make a cart for Rahul and add 1 packet of milk."
+  const ctx = { products: shop.products, orders: shop.orders, activeOrderId: cart.id }
+  const parsed = parseCommand(phrase, ctx)
+  assert.equal(parsed.intent, "ADD_ITEM")
+  assert.equal(parsed.orderId, cart.id)
+  assert.equal(parsed.items?.[0]?.productId, "p-milk")
+  assert.equal(parsed.selectCartAfterWrite, true)
+  assert.equal(parseCommand(phrase, { ...ctx, orders: [...ctx.orders, { ...cart, id: "duplicate" }] }).intent, "NEEDS_CLARIFICATION")
+  assert.equal(parseCommand("Make a cart for Rahul and add 1 packet of milk and 2 kg milk", ctx).intent, "NEEDS_CLARIFICATION")
+  assert.equal(parseCommand("Make a cart for Rahul and add milk", ctx).intent, "NEEDS_CLARIFICATION")
+})

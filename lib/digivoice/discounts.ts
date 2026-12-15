@@ -183,7 +183,13 @@ export function applyDiscountAction(
         return {
           ok: false,
           state,
-          message: `Enter a positive quantity for ${product.name} in a compatible unit.`,
+          message:
+            Number.isFinite(line.quantity) &&
+            line.quantity > 0 &&
+            UNIT_META[unit] &&
+            !areUnitsCompatible(unit, product.unit)
+              ? `${product.name} is sold by the ${product.unit}, not ${unit}.`
+              : `Enter a positive quantity for ${product.name} in a compatible unit.`,
           orderId: order.id,
         }
       }

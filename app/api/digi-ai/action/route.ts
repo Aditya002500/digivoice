@@ -68,7 +68,7 @@ export async function POST(request: Request) {
   if (!parsed.success) {
     return failure("", "The tool request is not valid.", 400)
   }
-  const { tool, arguments: rawArguments, confirmed, expectedRevision } =
+  const { tool, arguments: rawArguments, confirmed, expectedRevision, expectedOwner } =
     parsed.data
 
   if (!isToolName(tool)) {
@@ -88,15 +88,24 @@ export async function POST(request: Request) {
       code: "confirmation_required",
     })
   }
-  if (snapshotWrite && expectedRevision === undefined) {
+  if (write && expectedRevision === undefined) {
     return failure(tool, "The shop revision is required for this action.", 400)
+  }
+  if (write && (owner ?? null) !== (expectedOwner ?? null)) {
+    return failure(tool, "The signed-in shop changed. Reload and review the action again.", 409, {
+      code: "revision_conflict",
+    })
   }
 
   return inShop(owner, async (sql) => {
-    const [row] = await sql`
-      SELECT revision, snapshot FROM digivoice_workspace WHERE id = 1
-    `
+    // Serialize writes to this workspace with the normal snapshot saver. In
+    // particular, delivery creation must resolve its target against the
+    // reviewed snapshot, not a concurrently changed set of orders.
+    const [row] = write
+      ? await sql`SELECT revision, snapshot FROM digivoice_workspace WHERE id = 1 FOR UPDATE`
+      : await sql`SELECT revision, snapshot FROM digivoice_workspace WHERE id = 1`
     const revision: number = row?.revision ?? 0
+    if (write && expectedRevision !== revision) return conflict(revision)
     const state = normalizeAppState(
       (row?.snapshot as AppState | undefined) ?? emptyState()
     )
@@ -201,8 +210,6 @@ export async function POST(request: Request) {
     if (!snapshotWrite) {
       return failure(tool, "That write tool is not implemented.", 400)
     }
-    if (expectedRevision !== revision) return conflict(revision)
-
     const outcome = applyWriteTool(tool, args, state, new Date().toISOString())
     if (!outcome.ok) {
       const status =
@@ -247,5 +254,5 @@ export async function POST(request: Request) {
       },
       { headers: NO_STORE }
     )
-  }).catch(storageFailure)
+  }, write).catch(storageFailure)
 }

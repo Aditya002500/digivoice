@@ -167,6 +167,7 @@ export const actionRequestSchema = z
     arguments: z.unknown().optional(),
     confirmed: z.boolean().optional(),
     expectedRevision: z.number().int().min(0).optional(),
+    expectedOwner: z.string().min(1).max(128).nullable().optional(),
   })
   .strip()
 

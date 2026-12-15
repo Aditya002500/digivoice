@@ -293,6 +293,7 @@ interface DigiVoiceContextValue {
   }) => ActionResult<Payment>
   /** Current saved workspace revision for optimistic tool writes. */
   getWorkspaceRevision: () => number
+  getWorkspaceOwner: () => string | null
   getWorkspaceSnapshot: () => AppState
   waitForWorkspaceSave: () => Promise<boolean>
   /** Adopt a snapshot already saved by the authenticated tool API. */
@@ -1347,7 +1348,13 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
 
           const unit = parsed.unit ?? product.unit
           if (!Number.isFinite(quantity) || quantity <= 0 || !areUnitsCompatible(unit, product.unit)) {
-            setOutcome({ ok: false, reply: "Enter a positive quantity in a compatible unit." })
+            setOutcome({
+              ok: false,
+              reply:
+                Number.isFinite(quantity) && quantity > 0 && !areUnitsCompatible(unit, product.unit)
+                  ? `${product.name} is sold by the ${product.unit}, not ${unit}.`
+                  : "Enter a positive quantity in a compatible unit.",
+            })
             break
           }
           const result = applyDiscountAction(next, {
@@ -1472,7 +1479,10 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
             setOutcome({ ok: false, reply: result.message, orderId: order.id })
             break
           }
-          next = result.state
+          next = parsed.selectCartAfterWrite
+            ? { ...result.state, activeOrderId: order.id }
+            : result.state
+          if (parsed.selectCartAfterWrite) setView("counter")
           setOutcome({
             ok: true,
             reply: `Added ${summary} to ${order.customerName}'s cart.`,
@@ -1609,7 +1619,13 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
           const quantity = parsed.quantity ?? item.quantity
           const unit = parsed.unit ?? item.unit
           if (!Number.isFinite(quantity) || quantity <= 0 || !areUnitsCompatible(unit, item.productUnit)) {
-            setOutcome({ ok: false, reply: "Enter a positive quantity in a compatible unit." })
+            setOutcome({
+              ok: false,
+              reply:
+                Number.isFinite(quantity) && quantity > 0 && !areUnitsCompatible(unit, item.productUnit)
+                  ? `${item.name} is sold by the ${item.productUnit}, not ${unit}.`
+                  : "Enter a positive quantity in a compatible unit.",
+            })
             break
           }
           const price = parsed.unitPricePaise ?? item.unitPricePaise
@@ -2609,6 +2625,8 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
   const dailySales = React.useMemo(() => dailyLedger(state.orders, state.products), [state.orders, state.products])
 
   const getWorkspaceRevision = React.useCallback(() => revision.current, [])
+  const getWorkspaceOwner = React.useCallback(() => workspaceOwner.current, [])
+  const getWorkspaceSnapshot = React.useCallback(() => stateRef.current, [])
   const waitForWorkspaceSave = React.useCallback(async () => {
     const deadline = Date.now() + 8_000
     while (saved.current !== stateRef.current && Date.now() < deadline) {
@@ -2843,7 +2861,8 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       transact,
       recordPayment,
       getWorkspaceRevision,
-      getWorkspaceSnapshot: () => stateRef.current,
+      getWorkspaceOwner,
+      getWorkspaceSnapshot,
       waitForWorkspaceSave,
       adoptWorkspace,
       resetDemo,
@@ -2901,6 +2920,8 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       transact,
       recordPayment,
       getWorkspaceRevision,
+      getWorkspaceOwner,
+      getWorkspaceSnapshot,
       waitForWorkspaceSave,
       adoptWorkspace,
       resetDemo,

@@ -22,9 +22,14 @@ export async function ownerAccess(
 // Authenticated statements execute with Supabase's unprivileged role and verified user ID.
 export async function inShop<T>(
   owner: string | null,
-  work: (sql: postgres.Sql) => Promise<T>
+  work: (sql: postgres.Sql) => Promise<T>,
+  transactional = false
 ): Promise<T> {
-  if (!owner) return work(await shopDatabase())
+  if (!owner) {
+    const sql = await shopDatabase()
+    if (!transactional) return work(sql)
+    return await sql.begin((tx) => work(tx as unknown as postgres.Sql)) as T
+  }
   const result = await database().begin(async (tx) => {
     await tx`set local role authenticated`
     await tx`set local search_path = digivoice, pg_catalog`

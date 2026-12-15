@@ -27,10 +27,19 @@ export const BUTLER_KNOWLEDGE = {
       "Create a new cart",
       "Make a new cart",
       "Start a new cart",
+      "Add a new cart",
       "Create a new cart for {customer}",
       "Create a cart named {customer}",
       "Make a cart for {customer}",
       "Make a cart named {customer}",
+      "Add a cart for {customer}",
+      "Add cart for {customer}",
+      "Add a new cart for {customer}",
+      "Add a named cart for {customer}",
+      "Add a named cart for {customer} for {items}",
+      "Add a new cart for {customer} for {items}",
+      "Create a new cart for {customer} for {items}",
+      "Make a cart for {customer} for {items}",
       "{customer} ke liye naya cart banao",
     ],
     renameCart: [
@@ -213,15 +222,21 @@ export const BUTLER_KNOWLEDGE = {
     ],
     cancelCart: [
       "Remove {customer}'s cart",
+      "Remove {customer} cart",
       "Remove {customer}'s order",
+      "Remove {customer} order",
       "Remove cart for {customer}",
       "Remove cart {order}",
       "Delete {customer}'s cart",
+      "Delete {customer} cart",
       "Delete {customer}'s order",
+      "Delete {customer} order",
       "Delete cart for {customer}",
       "Delete cart {order}",
       "Cancel {customer}'s cart",
+      "Cancel {customer} cart",
       "Cancel {customer}'s order",
+      "Cancel {customer} order",
       "Cancel cart for {customer}",
       "Cancel cart number {order}",
       "Cancel order {order}",
@@ -761,6 +776,36 @@ function specificity(example: string) {
   return example.replace(/\{\w+\}/g, "").length
 }
 
+const VERB_INFLECTIONS: Record<string, string> = {
+  adds: "add",
+  removes: "remove",
+  deletes: "delete",
+  cancels: "cancel",
+  creates: "create",
+  makes: "make",
+  opens: "open",
+  starts: "start",
+  clears: "clear",
+  reduces: "reduce",
+  updates: "update",
+  changes: "change",
+  sets: "set",
+  switches: "switch",
+  renames: "rename",
+  holds: "hold",
+  resumes: "resume",
+  marks: "mark",
+  empties: "empty",
+}
+
+function deinflectCommand(text: string) {
+  return text.replace(
+    /^((?:(?:please|kindly)\s+)*)(adds|removes|deletes|cancels|creates|makes|opens|starts|clears|reduces|updates|changes|sets|switches|renames|holds|resumes|marks|empties)\b/i,
+    (_, prefix: string, verb: string) =>
+      `${prefix}${VERB_INFLECTIONS[verb.toLowerCase()] ?? verb}`
+  )
+}
+
 export function recognizeButler(text: string) {
   const clean = text
     .trim()
@@ -768,30 +813,41 @@ export function recognizeButler(text: string) {
     .replace(/[’‘]/g, "'")
     .replace(/[०-९]/g, (digit) => String(digit.charCodeAt(0) - 0x966))
     .replace(/\s+/g, " ")
+  const base = deinflectCommand(clean)
   // Fold Latin accents only within cart syntax. Preserve the original name
   // when it matches a shop record, and keep the raw utterance in the transcript.
-  const folded = clean
+  const folded = base
     .normalize("NFD")
     .replace(/([a-z])[\u0300-\u036f]+/gi, "$1")
     .normalize("NFC")
-  const corrected = folded
-    .replace(
-      /^(?:open|opan) (?:a |the )?(?:cart|card|kard|guard) for (.+)$/i,
-      "Open a cart for $1"
+  const hasCartVerb =
+    /\b(?:open|opan|opens|create|creates|make|makes|start|starts|add|adds|new|named|name|empty|empties|clear|clears|remove|removes|delete|deletes|cancel|cancels|switch|switches|hold|holds|resume|resumes|pending|ready|urgent|cart)\b/i.test(
+      folded
+    ) ||
+    /'s\s+(?:card|kard|guard|kart)\b|\b(?:ka|ki|ke)\s+(?:card|kard|guard|kart)\b/i.test(
+      folded
     )
-    .replace(
-      /^(.+) (ka|ke liye) (?:card|kard|guard) kholo$/i,
-      "$1 $2 cart kholo"
+  const hasPaymentOrOther =
+    /\b(?:paid|pay|payment|credit|debit|swipe|visa|mastercard|method|by card|through card|via card|schedule)\b/i.test(
+      folded
     )
-    .replace(/^open (.+)'s (?:card|kard|guard)$/i, "Open $1's cart")
+  const corrected =
+    hasCartVerb && !hasPaymentOrOther
+      ? folded
+          .replace(/\b(?:open|opan)\b/gi, "open")
+          .replace(/\bname\s+(?:cart|card|kard|guard|kart)\b/gi, "named cart")
+          .replace(/\b(?:card|kard|guard|kart)\b/gi, "cart")
+      : base
   for (const rule of rules) {
     const match =
-      rule.match.exec(clean) ??
-      (rule.intent === "openCart" ? rule.match.exec(corrected) : null)
+      rule.match.exec(clean) ?? rule.match.exec(base) ?? rule.match.exec(corrected)
     if (!match) continue
     if (
       rule.intent === "cancelCart" &&
-      /\bfrom\b/i.test(match.groups?.customer ?? "")
+      (/\bfrom\b/i.test(match.groups?.customer ?? "") ||
+        /^(?:the|this|my|a|an|that|current|cart|order)$/i.test(
+          match.groups?.customer?.trim() ?? ""
+        ))
     )
       continue
     if (

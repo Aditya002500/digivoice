@@ -638,3 +638,38 @@ export function nextOrderCode(orders: Order[]) {
   return `ORD-${max + 1}`
 }
 
+/**
+ * Optimal string alignment (Damerau-Levenshtein) distance so a single
+ * adjacent letter swap such as "imarn" for "imran" counts as one edit.
+ */
+export function editDistance(a: string, b: string) {
+  if (a === b) return 0
+  if (!a.length) return b.length
+  if (!b.length) return a.length
+  const rows = Array.from({ length: a.length + 1 }, () =>
+    new Array<number>(b.length + 1).fill(0)
+  )
+  for (let i = 0; i <= a.length; i++) rows[i][0] = i
+  for (let j = 0; j <= b.length; j++) rows[0][j] = j
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      let best = Math.min(
+        rows[i - 1][j] + 1,
+        rows[i][j - 1] + 1,
+        rows[i - 1][j - 1] + cost
+      )
+      if (
+        i > 1 &&
+        j > 1 &&
+        a[i - 1] === b[j - 2] &&
+        a[i - 2] === b[j - 1]
+      ) {
+        best = Math.min(best, rows[i - 2][j - 2] + 1)
+      }
+      rows[i][j] = best
+    }
+  }
+  return rows[a.length][b.length]
+}
+

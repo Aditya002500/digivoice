@@ -59,6 +59,7 @@ import {
 } from "@/lib/digi-ai/browser-brain"
 import { resolveBrowserWrite } from "@/lib/digi-ai/browser-writes"
 import { describeProposal, isSensitiveTool } from "@/lib/digi-ai/confirmation"
+import { authorizeReviewedWrite, matchesWorkspaceReview, type WorkspaceReview } from "@/lib/digi-ai/workspace-review"
 import {
   applyWriteTool,
   runReadTool,
@@ -75,7 +76,7 @@ import { downloadFile, invoicePdf } from "@/lib/digivoice/invoice-file"
 import { invoiceGmailUrl } from "@/lib/digivoice/gmail"
 import { QUICK_PROMPTS } from "@/lib/digi-ai/assistant-prompt"
 import { parseCommand } from "@/lib/digivoice/parser"
-import type { Intent } from "@/lib/digivoice/types"
+import type { AppState, Intent } from "@/lib/digivoice/types"
 import type {
   AssistantResponse,
   EngineHealth,
@@ -98,8 +99,7 @@ interface ChatEntry {
 type PendingAction = {
   preview: ReturnType<typeof describeProposal>
   busy: boolean
-  revision?: number
-  snapshot?: Pick<ReturnType<typeof useDigiVoice>["state"], "orders" | "products" | "payments" | "expenses" | "closings" | "invoices">
+  review: WorkspaceReview<AppState>
 } & ({ proposal: ToolProposal; turn?: ButlerTurn } | { proposal?: undefined; turn: ButlerTurn })
 
 interface Recognition {
@@ -275,13 +275,22 @@ export function DigiAiPanel({
     historyKey,
     shared,
     adoptWorkspace,
-    getWorkspaceRevision,
+    getWorkspaceRevision, getWorkspaceOwner, getWorkspaceSnapshot,
     requestConfirmation, confirmAction, runCommand, waitForWorkspaceSave, lastOutcome, confirmation: storeConfirmation,
     createOrder, switchOrder, clearCart, cancelOrder, undoOrder, redoOrder, holdOrder, markPending, resumeOrder, markReady, setPriority, updateOrderCustomer,
     registerCustomer, recordExpense, applyCartDiscount, closeDay,
     setItemQuantity, removeItem, repeatOrder, updateProduct, updateShop, transact, setView,
   } = useDigiVoice()
   const { setTheme } = useTheme()
+  const readWorkspaceStamp = React.useCallback(() => ({
+    revision: getWorkspaceRevision(),
+    owner: getWorkspaceOwner(),
+    snapshot: getWorkspaceSnapshot(),
+  }), [getWorkspaceRevision, getWorkspaceOwner, getWorkspaceSnapshot])
+  const stampReview = React.useCallback(() => ({
+    ...readWorkspaceStamp(),
+    reviewedAt: Date.now(),
+  }), [readWorkspaceStamp])
 
   const [messages, setMessages] = React.useState<ChatEntry[]>(() => {
     if (!historyKey || typeof window === "undefined") return []
@@ -520,7 +529,7 @@ export function DigiAiPanel({
   const finishButlerAction = React.useCallback(async (turn: ButlerTurn, ok: boolean, failure?: string) => {
     if (!ok) {
       const language = turn.context.language
-      const specific = /locked|already|negative|compatible|limit|nothing to undo|nothing to redo|insufficient|only .* left|exceeds|not enough/i.test(
+      const specific = /is sold by the|locked|already|negative|compatible|limit|nothing to undo|nothing to redo|insufficient|only .* left|exceeds|not enough/i.test(
         failure ?? ""
       )
       const issue = turn.request.category === "invoices" ? "invoice"
@@ -814,7 +823,8 @@ export function DigiAiPanel({
   const executeTool = React.useCallback(
     async (
       proposal: ToolProposal,
-      confirmed: boolean
+      confirmed: boolean,
+      review?: WorkspaceReview<AppState>
     ): Promise<
       | { ok: true; result: Record<string, unknown> }
       | { ok: false; error: string; code?: string }
@@ -828,6 +838,10 @@ export function DigiAiPanel({
       const parsed = parseToolArguments(proposal.name, proposal.arguments)
       if (!parsed.ok) return { ok: false, error: parsed.error }
       const args = parsed.data as Record<string, unknown>
+      const write = isWriteTool(proposal.name)
+      if (write && (!confirmed || !review || !matchesWorkspaceReview(review, readWorkspaceStamp()))) {
+        return { ok: false, error: "Shop records changed. Review this action again.", code: "revision_conflict" }
+      }
 
       if (!shared) {
         if (isWriteTool(proposal.name)) {
@@ -855,6 +869,13 @@ export function DigiAiPanel({
             }
           }
           adoptWorkspace(getWorkspaceRevision() + 1, outcome.state)
+          if (!(await waitForWorkspaceSave())) {
+            return {
+              ok: false,
+              error: "The change was applied in this tab, but saving could not be confirmed. Check Shop storage before retrying.",
+              code: "storage",
+            }
+          }
           return { ok: true, result: outcome.result }
         }
         try {
@@ -876,17 +897,39 @@ export function DigiAiPanel({
         }
       }
 
-      if (isWriteTool(proposal.name) && !(await waitForWorkspaceSave())) {
-        return { ok: false, error: "The workspace has unsaved changes.", code: "storage" }
+      const gate = write && review
+        ? await authorizeReviewedWrite(review, readWorkspaceStamp, waitForWorkspaceSave)
+        : null
+      if (gate && !gate.ok) {
+        return {
+          ok: false,
+          error: gate.code === "storage"
+            ? "The workspace has unsaved changes."
+            : "Shop records changed. Review this action again.",
+          code: gate.code,
+        }
       }
       const response = await runTool({
         tool: proposal.name,
         arguments: args,
         confirmed,
-        expectedRevision: getWorkspaceRevision(),
+        ...(gate?.ok && {
+          expectedRevision: gate.expectedRevision,
+          expectedOwner: gate.expectedOwner,
+        }),
       })
       if (response.ok) {
         if (response.snapshot) {
+          // Another local action may have edited the ledger while the server
+          // was committing. Never replace those unsaved changes with its reply.
+          const current = readWorkspaceStamp()
+          if (review && (
+            current.owner !== review.owner ||
+            current.revision !== review.revision ||
+            current.snapshot !== review.snapshot
+          )) {
+            return { ok: false, code: "storage", error: "The server saved the update, but this tab changed. Check the shop before retrying." }
+          }
           adoptWorkspace(response.revision, response.snapshot)
         }
         return { ok: true, result: response.result }
@@ -897,7 +940,7 @@ export function DigiAiPanel({
         code: response.code,
       }
     },
-    [adoptWorkspace, getWorkspaceRevision, shared, waitForWorkspaceSave]
+    [adoptWorkspace, getWorkspaceRevision, readWorkspaceStamp, shared, waitForWorkspaceSave]
   )
 
   const reportResult = React.useCallback(
@@ -920,7 +963,7 @@ export function DigiAiPanel({
         if (isSensitiveTool(proposal.name)) {
           const preview = describeProposal(proposal, stateRef.current)
           if (response.message) addAssistant(response.message)
-          setPending({ proposal, preview, busy: false })
+          setPending({ proposal, preview, busy: false, review: stampReview() })
           if (soundOn) {
             void speakText(
               response.message ||
@@ -961,6 +1004,7 @@ export function DigiAiPanel({
       reportResult,
       soundOn,
       speakText,
+      stampReview,
     ]
   )
 
@@ -1011,7 +1055,11 @@ export function DigiAiPanel({
         ])
         const outcome = await confirmAction(approval, liveStoreConf.tenders)
         if (outcome && !storeTurn.current) {
-          replyButler(outcome.reply, outcome.ok ? "success" : "info")
+          if (outcome.ok && !(await waitForWorkspaceSave())) {
+            replyButler("The change was applied in this tab, but saving could not be confirmed. Check Shop storage before retrying.", "error")
+          } else {
+            replyButler(outcome.reply, outcome.ok ? "success" : "info")
+          }
         }
         return
       }
@@ -1071,7 +1119,7 @@ export function DigiAiPanel({
               confirmLabel: localize(language, ["Confirm", "Confirm karein", "पुष्टि करें"]),
               destructive: ["clearCart", "cancelCart", "deleteProduct", "reconcile"].includes(turn.request.intent),
             }
-            const record = { preview, busy: false, revision: getWorkspaceRevision(), snapshot: stateRef.current }
+            const record = { preview, busy: false, review: stampReview() }
             setPending(turn.proposal ? { ...record, proposal: turn.proposal, turn } : { ...record, turn })
             replyButler(turn.confirmation ?? turn.message, "info")
           } else if (turn.action) await executeButlerAction(turn, text)
@@ -1110,10 +1158,9 @@ export function DigiAiPanel({
           addAssistant(outcome.reply, "info")
           if (soundOn) void speakText(outcome.reply)
         } else {
-          addAssistant(
-            outcome.reply || "I couldn't do that in the current cart.",
-            "error"
-          )
+          const errorReply = outcome.reply || "I couldn't do that in the current cart."
+          addAssistant(errorReply, "error")
+          if (soundOn) void speakText(errorReply)
         }
         setBusy(false)
         return
@@ -1232,7 +1279,7 @@ export function DigiAiPanel({
       engineAnswers,
       executeButlerAction,
       finishTask,
-      getWorkspaceRevision,
+      stampReview,
       handleResponse,
       rag,
       replyButler,
@@ -1390,7 +1437,7 @@ export function DigiAiPanel({
   const confirmPending = React.useCallback(
     async (ok: boolean) => {
       if (!pending || pending.busy || confirming.current) return
-      const { proposal, turn, revision, snapshot } = pending
+      const { proposal, turn, review } = pending
       setMessageError("")
       if (turn) {
         const { language } = turn.context
@@ -1399,9 +1446,7 @@ export function DigiAiPanel({
           replyButler(butlerIssue(language, "cancelled"), "info")
           return
         }
-        const changed = snapshot && (["orders", "products", "payments", "expenses", "closings", "invoices"] as const)
-          .some(key => snapshot[key] !== stateRef.current[key])
-        if (changed || getWorkspaceRevision() !== revision || Date.now() - turn.context.at > 5 * 60_000) {
+        if (!matchesWorkspaceReview(review, readWorkspaceStamp())) {
           setPending(null)
           replyButler(butlerIssue(language, "conflict"), "info")
           return
@@ -1410,7 +1455,7 @@ export function DigiAiPanel({
         setPending(current => current ? { ...current, busy: true } : current)
         try {
           if (proposal) {
-            const outcome = await executeTool(proposal, true)
+            const outcome = await executeTool(proposal, true, review)
             if (outcome.ok) {
               butler.current = {
                 ...turn.context,
@@ -1449,7 +1494,7 @@ export function DigiAiPanel({
       setPending(current => current ? { ...current, busy: true } : current)
       const task = beginTask("Updating your shop", "Confirmed by the owner")
       try {
-        const outcome = await executeTool(proposal, true)
+        const outcome = await executeTool(proposal, true, review)
         finishTask(task, outcome.ok ? "done" : "error")
         if (outcome.ok) {
           reportResult(proposal, true, outcome.result)
@@ -1471,7 +1516,7 @@ export function DigiAiPanel({
         setPending(null)
       }
     },
-    [beginTask, executeButlerAction, executeTool, finishTask, getWorkspaceRevision, pending, replyButler, reportResult]
+    [beginTask, executeButlerAction, executeTool, finishTask, readWorkspaceStamp, pending, replyButler, reportResult]
   )
 
   React.useLayoutEffect(()=>{confirmRef.current=confirmPending},[confirmPending])

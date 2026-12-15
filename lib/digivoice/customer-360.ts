@@ -1,5 +1,6 @@
 import {
   billedLine,
+  editDistance,
   invoiceDues,
   netInvoice,
   paymentOwnerResolver,
@@ -351,7 +352,7 @@ export function findCustomerProfiles(
   const needle = normalizeCustomerName(query)
   if (!needle) return profiles
   const phoneNeedle = query.replace(/\D/g, "")
-  return profiles.filter((profile) => {
+  const direct = profiles.filter((profile) => {
     const name = normalizeCustomerName(profile.name)
     const phone = (profile.phone ?? "").replace(/\D/g, "")
     const email = (profile.email ?? "").toLowerCase()
@@ -361,6 +362,60 @@ export function findCustomerProfiles(
       email.includes(query.toLowerCase())
     )
   })
+  if (direct.length) return direct
+
+  const queryTokens = needle.split(" ").filter((token) => token.length >= 2)
+  if (!queryTokens.some((token) => token.length >= 3)) return []
+
+  let bestScore = 0
+  let winners: CustomerProfile[] = []
+  for (const profile of profiles) {
+    const nameTokens = normalizeCustomerName(profile.name)
+      .split(" ")
+      .filter(Boolean)
+    if (!nameTokens.length) continue
+    let totalScore = 0
+    let matched = true
+    for (const token of queryTokens) {
+      let tokenScore = 0
+      for (const word of nameTokens) {
+        if (token === word) {
+          tokenScore = Math.max(tokenScore, word.length + 4)
+          continue
+        }
+        const shortest = Math.min(token.length, word.length)
+        if (
+          shortest >= 4 &&
+          Math.abs(word.length - token.length) <= 3 &&
+          (word.startsWith(token) || token.startsWith(word))
+        ) {
+          tokenScore = Math.max(tokenScore, shortest)
+          continue
+        }
+        if (token.length >= 4 && word.length >= 4) {
+          const maxLen = Math.max(token.length, word.length)
+          const allowed = maxLen >= 7 ? 2 : 1
+          const dist = editDistance(token, word)
+          if (dist <= allowed) {
+            tokenScore = Math.max(tokenScore, maxLen - dist)
+          }
+        }
+      }
+      if (tokenScore === 0) {
+        matched = false
+        break
+      }
+      totalScore += tokenScore
+    }
+    if (!matched) continue
+    if (totalScore > bestScore) {
+      bestScore = totalScore
+      winners = [profile]
+    } else if (totalScore === bestScore) {
+      winners.push(profile)
+    }
+  }
+  return winners
 }
 
 export function customerOutstanding(profile: CustomerProfile) {

@@ -588,6 +588,25 @@ export function planButlerTurn(
       if (intent === "namedCart")
         return matching[0] ? cartText(matching[0]) : issue("noCart")
       if (matching[0]) {
+        const trailingItem = entities.items?.trim()
+        if (trailingItem) {
+          const requestedItem = findProduct(trailingItem, state.products)
+          if (requestedItem.candidates.length > 1)
+            return issue("productAmbiguous", requestedItem.candidates.map((entry) => entry.name))
+          if (!requestedItem.product) return issue("productMissing")
+          if (spokenQuantity(trailingItem).quantity === undefined) {
+            return output([
+              `How many ${requestedItem.product.unit}s of ${requestedItem.product.name} would you like to add to ${matching[0].customerName}'s cart?`,
+              `${matching[0].customerName} ke cart mein kitne ${requestedItem.product.unit} ${requestedItem.product.name} jodein?`,
+              `${matching[0].customerName} के कार्ट में ${requestedItem.product.name} की कितनी मात्रा जोड़ें?`,
+            ], { tone: "info" })
+          }
+          return runCartCommand(
+            `add ${trailingItem} to ${matching[0].customerName} cart`,
+            true,
+            matching[0]
+          )
+        }
         context.customerKey =
           customer?.key ??
           customerKey(matching[0].customerName, matching[0].customerPhone)
@@ -605,9 +624,31 @@ export function planButlerTurn(
       if (
         !customer &&
         requestedCustomer &&
-        (intent === "newCart" || /^(?:create|make) (?:a )?cart (?:for|named)\b/i.test(text))
+        (intent === "newCart" || /^(?:create|make|add) (?:a )?(?:new |named )?cart (?:for|named)\b/i.test(text))
       ) {
-        return action({ type: "newCart", name: requestedCustomer }, opened(requestedCustomer))
+        const trailingItem = entities.items?.trim()
+        const tailProd = trailingItem ? findProduct(trailingItem, state.products).product : undefined
+        const tailQty = trailingItem ? spokenQuantity(trailingItem).quantity : undefined
+        if (tailProd && tailQty && tailQty > 0) {
+          return action(
+            { type: "command", command: `Make a cart for ${requestedCustomer} and add ${trailingItem}` },
+            [
+              `${requestedCustomer}'s cart is ready with ${trailingItem}.`,
+              `${requestedCustomer} ka cart ${trailingItem} ke saath taiyaar hai.`,
+              `${requestedCustomer} का कार्ट ${trailingItem} के साथ तैयार है।`,
+            ]
+          )
+        }
+        return action(
+          { type: "newCart", name: requestedCustomer },
+          tailProd
+            ? [
+                `${requestedCustomer}'s cart is ready. How many ${tailProd.unit}s of ${tailProd.name} would you like to add?`,
+                `${requestedCustomer} ka cart taiyaar hai. Kitne ${tailProd.unit} ${tailProd.name} jodein?`,
+                `${requestedCustomer} का कार्ट तैयार है। कितने ${tailProd.unit} ${tailProd.name} जोड़ें?`,
+              ]
+            : opened(requestedCustomer)
+        )
       }
       if (!customer) return customerIssue()
       const name = customer.name
@@ -1089,10 +1130,14 @@ export function planButlerTurn(
           "productAmbiguous",
           prodLookup.candidates.map((p) => p.name)
         )
-      const targetId = prodLookup?.product?.id ?? context.cartProductId ?? cart.items.at(-1)?.productId
-      const targetItem =
-        cart.items.find((entry) => entry.productId === targetId) ??
-        cart.items.at(-1)
+      if (prodLookup && !prodLookup.product) return productIssue()
+      const targetId = prodLookup?.product?.id ?? context.cartProductId
+      const targetLines = targetId
+        ? cart.items.filter((entry) => entry.productId === targetId)
+        : cart.items
+      if (targetLines.length > 1)
+        return issue("productAmbiguous", targetLines.map((entry) => entry.name))
+      const targetItem = targetLines[0]
       if (!targetItem) return issue("productMissing")
       const next = Math.round(targetItem.quantity * (isDouble ? 2 : 0.5) * 1000) / 1000
       if (!(next > 0)) return issue("quantity")

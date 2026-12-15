@@ -965,3 +965,49 @@ test("online speech picks a male Hindi or British English voice", () => {
   assert.equal(chooseSpeechVoice("आज की बिक्री", "auto"), "hi")
   assert.equal(chooseSpeechVoice("कुछ भी", "en"), "en")
 })
+
+test("workspace reviews cannot be reused after an account, ledger, or local snapshot change", async () => {
+  const { authorizeReviewedWrite } = await import("../lib/digi-ai/workspace-review")
+  const original = { owner: "shop-a", revision: 4, snapshot: { orders: [] } }
+  const review = { ...original, reviewedAt: 100 }
+  for (const changed of [
+    { ...original, owner: "shop-b" },
+    { ...original, revision: 5 },
+    { ...original, snapshot: { orders: [] } },
+  ]) {
+    const outcome = await authorizeReviewedWrite(review, () => changed, async () => {
+      assert.fail("A stale review should not wait or submit a write")
+    }, () => 101)
+    assert.deepEqual(outcome, { ok: false, code: "revision_conflict" })
+  }
+  assert.deepEqual(
+    await authorizeReviewedWrite(review, () => original, async () => true, () => 300_100),
+    { ok: false, code: "revision_conflict" }
+  )
+})
+
+test("a save racing with approval never silently rebases the write", async () => {
+  const { authorizeReviewedWrite } = await import("../lib/digi-ai/workspace-review")
+  let current = { owner: "shop-a", revision: 4, snapshot: { orders: [] } }
+  const review = { ...current, reviewedAt: 100 }
+  let release!: (saved: boolean) => void
+  const gate = new Promise<boolean>((resolve) => { release = resolve })
+  const authorization = authorizeReviewedWrite(review, () => current, () => gate, () => 101)
+  current = { ...current, revision: 5 }
+  release(true)
+  assert.deepEqual(await authorization, { ok: false, code: "revision_conflict" })
+})
+
+test("an unchanged review forwards the exact account and revision, but an unsaved ledger refuses", async () => {
+  const { authorizeReviewedWrite } = await import("../lib/digi-ai/workspace-review")
+  const original = { owner: "shop-a", revision: 4, snapshot: { orders: [] } }
+  const review = { ...original, reviewedAt: 100 }
+  assert.deepEqual(
+    await authorizeReviewedWrite(review, () => original, async () => true, () => 101),
+    { ok: true, expectedOwner: "shop-a", expectedRevision: 4 }
+  )
+  assert.deepEqual(
+    await authorizeReviewedWrite(review, () => original, async () => false, () => 101),
+    { ok: false, code: "storage" }
+  )
+})

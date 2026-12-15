@@ -408,6 +408,7 @@ export interface ParsedCommand {
   queryProduct?: string
   queryCategory?: string
   corrections?: boolean
+  selectCartAfterWrite?: boolean
   addItem?: {
     productId?: string
     productName?: string
@@ -416,7 +417,7 @@ export interface ParsedCommand {
     unitPricePaise?: number
     discountPercent?: number
   }
-  /** Two or more item lines parsed from one atomic add command. */
+  /** Item lines parsed from one atomic add command. */
   items?: {
     productId?: string
     productName?: string

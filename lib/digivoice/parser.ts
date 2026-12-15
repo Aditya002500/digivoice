@@ -7,6 +7,7 @@ import type {
   Product,
   Unit,
 } from "@/lib/digivoice/types"
+import { areUnitsCompatible, editDistance, UNIT_META } from "@/lib/digivoice/billing"
 import { stripWakePhrase } from "@/lib/digi-ai/wake"
 
 const HINDI_NUMBERS: Record<string, number> = {
@@ -244,27 +245,6 @@ function normalize(value: string) {
     .trim()} `
 }
 
-function levenshtein(a: string, b: string) {
-  if (a === b) return 0
-  if (!a.length) return b.length
-  if (!b.length) return a.length
-  const row = Array.from({ length: b.length + 1 }, (_, i) => i)
-  for (let i = 1; i <= a.length; i++) {
-    let prev = row[0]
-    row[0] = i
-    for (let j = 1; j <= b.length; j++) {
-      const temp = row[j]
-      row[j] = Math.min(
-        row[j] + 1,
-        row[j - 1] + 1,
-        prev + (a[i - 1] === b[j - 1] ? 0 : 1)
-      )
-      prev = temp
-    }
-  }
-  return row[b.length]
-}
-
 interface ProductMatch {
   product?: Product
   candidates: Product[]
@@ -297,9 +277,30 @@ export function findProduct(text: string, products: Product[]): ProductMatch {
 
   const pool = [...aliasMatches, ...nameMatches]
   if (pool.length > 0) {
-    const best = Math.max(...pool.map((match) => match.score))
-    const top = pool.filter((match) => match.score === best)
-    const unique = [...new Map(top.map((m) => [m.product.id, m.product])).values()]
+    const byProduct = new Map<string, { product: Product; bestSingle: number }>()
+    for (const match of pool) {
+      const current = byProduct.get(match.product.id)
+      byProduct.set(match.product.id, {
+        product: match.product,
+        bestSingle: Math.max(current?.bestSingle ?? 0, match.score),
+      })
+    }
+    const scored = [...byProduct.values()].map(({ product, bestSingle }) => {
+      const words = new Set(
+        [product.name, ...product.aliases]
+          .flatMap((entry) => normalize(entry).trim().split(" "))
+          .filter((token) => token.length >= 2)
+      )
+      let tokenSum = 0
+      for (const word of words) {
+        if (padded.includes(` ${word} `)) tokenSum += word.length
+      }
+      return { product, score: Math.max(bestSingle, tokenSum) }
+    })
+    const best = Math.max(...scored.map((entry) => entry.score))
+    const unique = scored
+      .filter((entry) => entry.score === best)
+      .map((entry) => entry.product)
     if (unique.length === 1) {
       return { product: unique[0], candidates: unique, fuzzy: false }
     }
@@ -323,7 +324,7 @@ export function findProduct(text: string, products: Product[]): ProductMatch {
       .filter((word) => word.length >= 4)
     for (const token of tokens) {
       for (const word of words) {
-        const distance = levenshtein(token, word)
+        const distance = editDistance(token, word)
         const allowed = token.length >= 7 ? 2 : 1
         if (distance <= allowed) {
           if (distance < bestDistance) {
@@ -539,7 +540,8 @@ function extractDiscount(text: string) {
  */
 function parseItemSegments(
   raw: string,
-  products: Product[]
+  products: Product[],
+  allowSingle = false
 ): ParsedCommand["items"] | undefined {
   if (!ADD_COMMAND.test(normalize(raw))) return undefined
   const parts = raw
@@ -547,7 +549,7 @@ function parseItemSegments(
     .split(/\s*(?:,|;|\band\b|\baur\b|और|\bplus\b|\+)\s*/i)
     .map((part) => part.trim())
     .filter(Boolean)
-  if (parts.length < 2) return undefined
+  if (parts.length < (allowSingle ? 1 : 2)) return undefined
   const items: NonNullable<ParsedCommand["items"]> = []
   for (const part of parts) {
     const match = findProduct(part, products)
@@ -565,20 +567,27 @@ function parseItemSegments(
       discountPercent: extractDiscount(part),
     })
   }
-  return items.length >= 2 ? items : undefined
+  return items
 }
 
 function extractCustomer(text: string) {
+  const normalizedCartText = text
+    .replace(/\bname\s+(?:cart|card|kard|guard)\b/gi, "named cart")
+    .replace(
+      /\b((?:a|an|ek|new|named|empty|khali|open)\s+)(?:card|kard|guard)\b/gi,
+      "$1cart"
+    )
   const patterns = [
+    /(?:order|cart)\s+(?:for|named|name|naam)\s+([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30}?)(?:\s+(?:add|and|karo|create|banao|ji|please|for|with)|$)/i,
     /(?:order for|new order for|cart for|new cart for|customer)\s+([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30})$/i,
     /(?:order for|new order for|cart for|new cart for|customer)\s+([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30}?)(?:\s+(?:add|and|karo|create|banao|ji|please)|$)/i,
     /([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30}?)\s+ke\s+liye\s+(?:order|cart|naya)/i,
-    /(?:new order|naya order|nayi order|new cart|naya cart|nayi cart|empty cart|khali cart|empty order|khali order|open cart|open order)\s+(?:for\s+)?([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30})/i,
+    /(?:new order|naya order|nayi order|new cart|naya cart|nayi cart|named cart|empty cart|khali cart|empty order|khali order|open cart|open order)\s+(?:for\s+)?([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30})/i,
     /(?:order|cart)\s+(?:named|name|naam)\s+([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30})$/i,
-    /(?:create|creates|creating|start|starts|open|opens|make|makes|banao|bana)\s+(?:an?\s+|ek\s+)?(?:new\s+|empty\s+|khali\s+|naya\s+|nayi\s+)?(?:order|cart)\s+(?:for\s+|named\s+|naam\s+)?([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30})$/i,
+    /(?:create|creates|creating|start|starts|open|opens|make|makes|add|banao|bana)\s+(?:an?\s+|ek\s+)?(?:new\s+|named\s+|empty\s+|khali\s+|naya\s+|nayi\s+)?(?:order|cart)\s+(?:for\s+|named\s+|naam\s+)?([a-z\u0900-\u097F][a-z\u0900-\u097F .]{1,30})$/i,
   ]
   for (const pattern of patterns) {
-    const match = pattern.exec(text)
+    const match = pattern.exec(normalizedCartText)
     if (match?.[1]) {
       return match[1]
         .replace(/\b(?:order|cart|add|karo|please|create|creates|creating|banao|bana|named|name|naam|empty|khali|start|open|make)\b/gi, "")
@@ -645,8 +654,9 @@ function findOrderMatches(spoken: string, orders: Order[]) {
             continue
           }
           if (
-            variant.length >= 5 &&
-            levenshtein(variant, word) <= (variant.length >= 7 ? 2 : 1)
+            variant.length >= 4 &&
+            word.length >= 4 &&
+            editDistance(variant, word) <= (Math.max(variant.length, word.length) >= 7 ? 2 : 1)
           ) {
             tokenScore = Math.max(tokenScore, variant.length - 1)
           }
@@ -872,8 +882,15 @@ export function parseCommand(
   const quantityInfo = extractQuantity(raw)
   const pricePaise = extractPrice(raw)
   const discountPercent = extractDiscount(raw)
-  const combinedCart=/\b(?:new|create|open|start|make)\b.*\b(?:order|cart)\b.*?\band add\s+(.+)/i.exec(raw)
-  const multiItems = parseItemSegments(combinedCart?"add "+combinedCart[1]:raw, context.products)
+  const combinedCart = /^(.+?\b(?:order|cart)\b.+?)\s+(?:and|aur)\s+add\s+(.+)$/i.exec(raw)
+  const cartAndItems = combinedCart && /^(?:please\s+)?(?:new|create|open|start|make|banao|bana)\b/i.test(combinedCart[1])
+    ? combinedCart
+    : null
+  const multiItems = parseItemSegments(
+    cartAndItems ? "add " + cartAndItems[2] : raw,
+    context.products,
+    Boolean(cartAndItems)
+  )
   const email = EMAIL_RE.exec(raw)?.[0]
   const priority = extractPriority(text)
   const dateRange = extractDateRange(text)
@@ -994,8 +1011,42 @@ export function parseCommand(
     return clarify("Use Assistant to record damaged, expired or wasted stock.")
   if (has(/\b(?:theme|shop name|owner name|my name)\b/))
     return clarify("Open Settings to change your preferences.")
-  if (combinedCart && !multiItems?.length && !findProduct(combinedCart[1], context.products).product)
-    return clarify("Which catalogue product should I add to the new cart?")
+  if (cartAndItems) {
+    const customerName = extractCustomer(cartAndItems[1])
+    if (!customerName) return clarify("Whose cart should I open? Nothing was added.")
+    if (!multiItems?.length) return clarify("Specify each catalogue product and quantity. Nothing was added.")
+    for (const item of multiItems) {
+      const product = context.products.find((entry) => entry.id === item.productId)
+      if (!product || !item.unit) return clarify("Which catalogue product should I add?")
+      if (!areUnitsCompatible(item.unit, product.unit)) {
+        return clarify(`${product.name} is sold by the ${UNIT_META[product.unit].short}, not ${UNIT_META[item.unit].short}.`)
+      }
+      if (item.discountPercent !== undefined &&
+          (!Number.isFinite(item.discountPercent) || item.discountPercent < 0 || item.discountPercent > 100)) {
+        return clarify("Discount must be between 0 and 100 percent.")
+      }
+    }
+    const matches = editableOrders.filter(
+      (order) => normalize(order.customerName) === normalize(customerName)
+    )
+    if (matches.length > 1) {
+      return clarify(`More than one cart matches ${customerName}. Switch to the correct order code, then add the items.`)
+    }
+    const existing = matches[0]
+    if (existing && !["DRAFT", "ON_HOLD"].includes(existing.status)) {
+      return clarify(`${customerName}'s cart is not editable. Nothing was added.`)
+    }
+    return {
+      ...base,
+      customerName,
+      intent: existing ? "ADD_ITEM" : "CREATE_ORDER",
+      orderId: existing?.id,
+      selectCartAfterWrite: Boolean(existing),
+      addItem: multiItems.length === 1 ? multiItems[0] : undefined,
+      items: multiItems,
+      confidence: 0.93,
+    }
+  }
 
   const discountMention = DISCOUNT_WORD.test(text) || discountPercent !== undefined
   if (discountMention && DISCOUNT_CLEAR.test(text)) {
@@ -1027,7 +1078,6 @@ export function parseCommand(
     .replace(/\b(?:aur|phir)\s+(?:jod|jodo|dal|daal|dalo|lagao|add|banao|karo)\b/gi, "")
   if (addCommand && !multiItems && /(?:,|;|\band\b|\baur\b|और|\+)/i.test(cleanedMultiRaw))
     return clarify("Check each product and quantity. Nothing was added.")
-  if (combinedCart&&multiItems)return {...base,intent:"CREATE_ORDER",items:multiItems,confidence:0.93}
   if (multiItems && addCommand) {
     return {
       ...base,
@@ -1137,10 +1187,10 @@ export function parseCommand(
   }
 
   if (
-    has(/\b(?:cancel|discard|radd|band|remove|delete|hatao|hata|mitao|khatam)\b/) &&
-    has(/\b(?:order|cart)\b/) &&
-    !has(/\bfrom\b.*\b(?:order|cart)\b/) &&
-    !has(/\b(?:order|cart)\s+se\b/) &&
+    has(/\b(?:cancel|cancels|discard|discards|radd|band|remove|removes|delete|deletes|hatao|hata|mitao|khatam)\b/) &&
+    has(/\b(?:order|cart|card|kard|guard)\b/) &&
+    !has(/\bfrom\b.*\b(?:order|cart|card|kard|guard)\b/) &&
+    !has(/\b(?:order|cart|card|kard|guard)\s+se\b/) &&
     !match.product
   ) {
     return {
@@ -1339,8 +1389,10 @@ export function parseCommand(
 
   const createCart =
     (has(/\b(?:new|naya|nayi|create|creates|creating|start|starts|make|makes|banao|bana|empty|khali)\b/) ||
-      has(/\bopen\s+(?:a|an|ek|new|empty|khali)?\s*(?:cart|order)\b/)) &&
-    has(/\b(?:order|cart|customer)\b/)
+      has(/\b(?:open|add)\s+(?:a|an|ek|new|named|name|empty|khali)?\s*(?:cart|card|kard|guard|order)\b/)) &&
+    has(/\b(?:order|cart|card|kard|guard|customer)\b/) &&
+    !has(/\b(?:to|from|in)\s+(?:the\s+|my\s+|this\s+)?(?:cart|card|order)\b/) &&
+    !has(/\bpaid\b|\bpayment\b|\bcredit card\b|\bdebit card\b/)
   if (createCart) {
     const customerName = base.customerName ?? "New customer"
     const combinedAdd =
@@ -1437,13 +1489,21 @@ export function parseCommand(
     const targetOrder = mentionedOrderId
       ? context.orders.find((entry) => entry.id === mentionedOrderId)
       : activeOrder
-    const targetItem =
-      targetOrder?.items.find(
-        (item) =>
-          match.product &&
-          (item.productId === match.product.id ||
-            normalize(item.name).includes(normalize(match.product.name)))
-      ) ?? targetOrder?.items[targetOrder.items.length - 1]
+    // A named product must resolve to a line in the selected cart. Never
+    // substitute its last line just because the requested product is absent.
+    const isReference = /^(?:(?:double|halve|half|twice|duguna|doguna)(?:\s+(?:it|this|that|quantity|the quantity))?|(?:make|cut)\s+(?:it|this|that)\s+half|(?:ise|isko)\s+(?:aadha|adha)\s+(?:kar|karo|kar do))[.!?।]?$/i.test(raw.trim())
+    const productPhrase = raw
+      .replace(/^\s*(?:double|halve|half|twice|duguna|doguna|make|cut)\s+(?:the\s+)?/i, "")
+      .replace(/\s+(?:quantity|half)[.!?।]?$/i, "")
+    const scaledProduct = isReference ? undefined : findProduct(productPhrase, context.products)
+    if (scaledProduct && scaledProduct.candidates.length > 1)
+      return clarify("Which product should I adjust?")
+    const productId = scaledProduct?.product?.id
+    const targetLines = isReference
+      ? targetOrder?.items
+      : productId ? targetOrder?.items.filter((item) => item.productId === productId) : undefined
+    if (targetLines && targetLines.length > 1) return clarify("Which cart line should I adjust?")
+    const targetItem = targetLines?.[0]
     if (!targetItem) {
       return clarify("There is no item in the cart to adjust yet.")
     }

@@ -428,6 +428,7 @@ export async function runTool(input: {
   arguments: Record<string, unknown>
   confirmed?: boolean
   expectedRevision?: number
+  expectedOwner?: string | null
 }) {
   const response = await fetch("/api/digi-ai/action", {
     method: "POST",
