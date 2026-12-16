@@ -1,3 +1,4 @@
+import { appendCustomerAdvance, isCustomerAdvance } from "../digi-ai/customer-advance"
 import { dateKeyInIst } from "../digi-ai/periods"
 import { isDeepStrictEqual as equal } from "node:util"
 import {
@@ -81,6 +82,31 @@ function validateQuantityWrite(next: AppState, prior?: AppState) {
   return true
 }
 
+/** Read and validate the append-only advance ledger on every write path,
+ * including a subsequent invoice receipt or quantity return. */
+function validateAdvanceWrite(next: AppState, prior?: AppState) {
+  const fail = (): never => { throw Error("Inconsistent customer advance ledger") }
+  if (next.customerAdvances !== undefined && !Array.isArray(next.customerAdvances)) return fail()
+  const previous = prior?.customerAdvances ?? []
+  const entries = next.customerAdvances ?? []
+  if (!equal(entries.slice(0, previous.length), previous)) return fail()
+  const invoiceIds = new Set(next.payments.map(row => row.id))
+  const invoiceRefs = new Set(next.payments.map(row => row.reference?.trim().toUpperCase()))
+  const ids = new Set<string>()
+  const refs = new Set<string>()
+  for (const entry of entries) {
+    if (!isCustomerAdvance(entry) || ids.has(entry.id) || refs.has(entry.reference) ||
+        invoiceIds.has(entry.id) || invoiceRefs.has(entry.reference)) return fail()
+    ids.add(entry.id)
+    refs.add(entry.reference)
+  }
+  if (entries.length === previous.length) return false
+  if (!prior || entries.length !== previous.length + 1) return fail()
+  const expected = appendCustomerAdvance(prior, entries[previous.length])
+  if (!equal(committedRetailSnapshot(next), committedRetailSnapshot(expected))) return fail()
+  return true
+}
+
 /** Validate append-only receipts and credit notes on optimistic snapshot saves. */
 export function validateRetail(next: AppState, prior?: AppState) {
   const check = (ok: unknown) => {
@@ -94,7 +120,7 @@ export function validateRetail(next: AppState, prior?: AppState) {
     const invoice = next.invoices.find(row => row.id === order.invoiceId && row.orderId === order.id)
     check(order.status === "FINALIZED" && invoice && equal(jsonValue(netInvoice(invoice).items), jsonValue(order.items)))
   }
-  if (validateQuantityWrite(next, prior)) return
+  if (validateAdvanceWrite(next, prior) || validateQuantityWrite(next, prior)) return
   const changes = next.stockChanges ?? []
   const previous = prior?.stockChanges ?? []
   check(equal(changes.slice(0, previous.length), previous))

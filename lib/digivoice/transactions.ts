@@ -319,7 +319,10 @@ export function collect(
     throw Error("Select a matching invoice or customer.")
   const payments: Payment[] = []
   const transactionId = id()
-  const refs = new Set(state.payments.map((p) => p.reference).filter(Boolean))
+  const refs = new Set([
+    ...state.payments.map((p) => p.reference?.trim().toUpperCase()).filter(Boolean),
+    ...(state.customerAdvances ?? []).map(row => row.reference),
+  ])
   for (const t of tenders) {
     if (
       t.method === "cash" &&

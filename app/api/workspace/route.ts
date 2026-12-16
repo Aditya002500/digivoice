@@ -14,16 +14,19 @@ import {
   type OrderItem,
 } from "@/lib/digivoice/types"
 
-function supportsLedger(request: Request) {
-  return request.headers.get(RETAIL_LEDGER_HEADER) === RETAIL_LEDGER_VERSION
+function supportsLedger(request: Request, ...states: (AppState | undefined)[]) {
+  const version = request.headers.get(RETAIL_LEDGER_HEADER)
+  if (version === RETAIL_LEDGER_VERSION) return true
+  if (states.some(state => Array.isArray(state?.customerAdvances) && state.customerAdvances.length)) return false
+  return version === "2" || !states.some(containsQuantityCredits)
 }
 
 function containsQuantityCredits(state?: AppState) {
   return state?.invoices.some(invoice => Array.isArray(invoice?.credits) && invoice.credits.some(credit => credit?.quantityReturn !== undefined))
 }
 
-function refreshForQuantityLedger() {
-  return Response.json({ error: "Reload DigiVoice to use the updated returns ledger." }, {
+function refreshForRetailLedger() {
+  return Response.json({ error: "Reload DigiVoice to use the updated retail ledger." }, {
     status: 409, headers: { "Cache-Control": "no-store" },
   })
 }
@@ -37,7 +40,7 @@ export async function GET(request: Request) {
     // SMTP can accept a message after the sending browser has disconnected.
     if (row) {
       const state = row.snapshot as AppState
-      if (!supportsLedger(request) && containsQuantityCredits(state)) return refreshForQuantityLedger()
+      if (!supportsLedger(request, state)) return refreshForRetailLedger()
       const receipts =
         await sql`SELECT invoice, recipient, provider_id, created_at FROM digivoice_mail ORDER BY created_at`
       for (const receipt of receipts) {
@@ -188,7 +191,7 @@ export async function PUT(request: Request) {
       return new Response("Another device saved changes.", { status: 409 })
     const prior = previous?.snapshot as AppState | undefined
     const next = snapshot as AppState
-    if (!supportsLedger(request) && (containsQuantityCredits(prior) || containsQuantityCredits(next))) return refreshForQuantityLedger()
+    if (!supportsLedger(request, prior, next)) return refreshForRetailLedger()
     const numbers = new Set<string>(),
       ids = new Set<string>(),
       orders = new Set<string>()
@@ -204,6 +207,11 @@ export async function PUT(request: Request) {
         }
       }
       validateRetail(next, prior)
+      for (const entry of (next.customerAdvances ?? []).slice(prior?.customerAdvances?.length ?? 0)) {
+        const recordedAt = Date.parse(entry.createdAt)
+        if (Math.abs(serverNow - recordedAt) > 300000 ||
+            dateKeyInIst(new Date(serverNow)) !== dateKeyInIst(entry.createdAt)) throw Error()
+      }
       if (!validAssistantRecords(next)) throw Error()
       for (const closing of prior?.closings ?? []) {
         if (
@@ -335,5 +343,5 @@ export async function PUT(request: Request) {
     return rows.length
       ? Response.json(rows[0])
       : new Response("Another device saved changes.", { status: 409 })
-  }).catch(storageFailure)
+  }, true).catch(storageFailure)
 }

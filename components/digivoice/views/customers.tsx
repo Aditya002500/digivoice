@@ -24,6 +24,7 @@ import {
   type CustomerPurchase,
 } from "@/lib/digivoice/customer-360"
 import { downloadFile } from "@/lib/digivoice/invoice-file"
+import { availableCustomerAdvance } from "@/lib/digi-ai/customer-advance"
 import { focusedCustomer, type CustomerFocus } from "@/lib/digi-ai/customer-navigation"
 import { useDigiVoice } from "@/lib/digivoice/store"
 import { cn } from "@/lib/utils"
@@ -294,6 +295,7 @@ export default function CustomersView({
               onExport={() => exportOne(selected)}
               onRepeat={() => repeatLast(selected)}
               profile={selected}
+              advancePaise={availableCustomerAdvance(state, selected, customers)}
             />
           </section>
         ) : (
@@ -315,10 +317,12 @@ export default function CustomersView({
 
 function CustomerDetail({
   profile,
+  advancePaise,
   onRepeat,
   onExport,
 }: {
   profile: CustomerProfile
+  advancePaise: number | null
   onRepeat: () => void
   onExport: () => void
 }) {
@@ -360,7 +364,7 @@ function CustomerDetail({
         {metric(
           "Outstanding",
           formatINR(customerOutstanding(profile)),
-          profile.outstandingPaise < 0 ? "Advance with shop" : undefined
+          profile.outstandingPaise < 0 ? "Legacy invoice overpayment" : undefined
         )}
         {metric(
           "Avg bill",
@@ -369,6 +373,12 @@ function CustomerDetail({
         )}
       </div>
 
+      {advancePaise !== null && (
+        <section className="mt-2" aria-label="Customer advances">
+          {metric("Available recorded advance", formatINR(advancePaise),
+            "Separate from invoice payments and dues. Cannot be applied to an invoice yet.")}
+        </section>
+      )}
       {profile.openOrders.length ? (
         <section className="mt-4">
           <h3 className="font-semibold text-[11px] text-muted-foreground uppercase tracking-[0.14em]">

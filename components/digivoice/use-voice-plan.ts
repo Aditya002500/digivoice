@@ -20,6 +20,7 @@ import { preparePlan } from "@/lib/digi-ai/voice-executor"
 import { parseCsvReport, prepareCsvReport } from "@/lib/digi-ai/csv-reports"
 import { dateKeyInIst } from "@/lib/digi-ai/periods"
 import { hasSavedVoiceReturn, parseVoiceReturn, prepareVoiceReturn, type VoiceReturnReview } from "@/lib/digi-ai/voice-return"
+import { appendCustomerAdvance, isCustomerAdvance, parseCustomerAdvance, prepareCustomerAdvance, type CustomerAdvanceReview } from "@/lib/digi-ai/customer-advance"
 import { voiceRecords } from "@/lib/digi-ai/voice-retrieval"
 import type { AppState, ParsedCommand } from "@/lib/digivoice/types"
 
@@ -35,6 +36,7 @@ type Proposal = {
   owner: string
   csv?: ReturnType<typeof prepareCsvReport>
   returnReview?: VoiceReturnReview
+  advanceReview?: CustomerAdvanceReview
 }
 
 /** Per shop/profile, per browser. No microphone or cloud activity is triggered by reading preferences. */
@@ -155,6 +157,7 @@ export function useVoicePlan(
   const [enabled, setEnabled] = React.useState<boolean>()
   const lock = React.useRef(false)
   const consumed = React.useRef(new WeakSet<Proposal>())
+  const [advanceAcknowledgedFor, setAdvanceAcknowledgedFor] = React.useState<string | null>(null)
   const [refundAcknowledgedFor, setRefundAcknowledgedFor] = React.useState<string | null>(null)
   const replyLocal = React.useCallback((message: string, tone: "success" | "info" | "error") => {
     (latest.current.options?.replyLocal ?? reply)(message, tone)
@@ -188,6 +191,7 @@ export function useVoicePlan(
     memory.current = null
     setProposal(null)
     setRefundAcknowledgedFor(null)
+    setAdvanceAcknowledgedFor(null)
   }, [])
 
   const execute = React.useCallback(
@@ -202,6 +206,27 @@ export function useVoicePlan(
         throw Error(
           "The shop changed or this request expired. Please repeat your request."
         )
+      if (plan.advanceReview) {
+        const { entry, istDay } = plan.advanceReview
+        if (istDay !== dateKeyInIst(new Date())) {
+          throw Error("The India-time date changed. Review the advance again.")
+        }
+        const result = live.transact(current => {
+          if (current !== plan.before || live.getWorkspaceRevision() !== plan.revision)
+            throw Error("The shop changed. Review the advance again.")
+          return appendCustomerAdvance(current, entry)
+        }, "")
+        if (!result.ok) throw Error(result.message)
+        if (!(await live.waitForWorkspaceSave()))
+          throw Error("Saving is unverified. Check the customer’s recorded advance before retrying.")
+        const stored = live.getWorkspaceSnapshot().customerAdvances?.find(row => row.id === entry.id)
+        if (latest.current.shop.historyKey !== plan.owner || !isCustomerAdvance(stored) ||
+            !Object.entries(entry).every(([key, value]) => stored[key as keyof typeof entry] === value)) {
+          throw Error("Could not verify the saved advance. Check the customer’s balance before retrying.")
+        }
+        replyLocal("Customer advance recorded. No invoice was paid and no money was moved.", "success")
+        return
+      }
       if (plan.csv) {
         if (plan.csv.istDay && plan.csv.istDay !== dateKeyInIst(new Date())) {
           throw Error("The India-time report date changed. Repeat the request.")
@@ -429,12 +454,17 @@ export function useVoicePlan(
   const respond = React.useCallback(
     async (approve: boolean) => {
       if (!proposal || lock.current || consumed.current.has(proposal)) return
-      const replyReview = proposal.csv || proposal.returnReview ? replyLocal : reply
+      const replyReview = proposal.csv || proposal.returnReview || proposal.advanceReview ? replyLocal : reply
+      if (approve && proposal.advanceReview && advanceAcknowledgedFor !== proposal.id) {
+        replyLocal("Confirm that you already received this payment outside DigiVoice before recording it.", "info")
+        return
+      }
       if (approve && proposal.returnReview?.refund && refundAcknowledgedFor !== proposal.id) {
         replyLocal("Before confirming, acknowledge that you already issued this refund outside DigiVoice. No money was sent or recorded.", "info")
         return
       }
-      if (proposal.csv || proposal.returnReview) consumed.current.add(proposal)
+      if (proposal.csv || proposal.returnReview || proposal.advanceReview) consumed.current.add(proposal)
+      setAdvanceAcknowledgedFor(null)
       setRefundAcknowledgedFor(null)
       lock.current = true
       setProposal(null)
@@ -455,7 +485,7 @@ export function useVoicePlan(
         setWorking(false)
       }
     },
-    [execute, proposal, refundAcknowledgedFor, reply, replyLocal]
+    [advanceAcknowledgedFor, execute, proposal, refundAcknowledgedFor, reply, replyLocal]
   )
 
   const route = React.useCallback(
@@ -464,7 +494,7 @@ export function useVoicePlan(
       if (proposal) {
         const choice = confirmationWord(text)
         if (choice === undefined)
-          (proposal.csv || proposal.returnReview ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
+          (proposal.csv || proposal.returnReview || proposal.advanceReview ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
         else await respond(choice)
         return true
       }
@@ -477,6 +507,41 @@ export function useVoicePlan(
         previous.expires > Date.now()
           ? previous
           : null
+      const advance = parseCustomerAdvance(text)
+      if (advance) {
+        if ("message" in advance) { replyLocal(advance.message, "info"); return true }
+        if (context?.waiting) {
+          replyLocal("Answer the previous question before requesting an advance.", "info")
+          return true
+        }
+        lock.current = true
+        setWorking(true)
+        const ctrl = new AbortController()
+        request.current = ctrl
+        try {
+          if (!(await shop.waitForWorkspaceSave())) throw Error("Wait for the current shop changes to save.")
+          ctrl.signal.throwIfAborted()
+          if (latest.current.shop.historyKey !== shop.historyKey || shop.getWorkspaceSnapshot() !== snapshot)
+            throw Error("Shop records changed. Repeat the request.")
+          const now = Date.now()
+          const id = crypto.randomUUID()
+          const review = prepareCustomerAdvance(snapshot, advance, id, now)
+          setAdvanceAcknowledgedFor(null)
+          setProposal({
+            id, source: text, original, steps: [], before: snapshot,
+            owner: shop.historyKey, revision: shop.getWorkspaceRevision(), expires: now + 90000,
+            advanceReview: review,
+            preview: { state: snapshot, effects: [], results: [review.summary] },
+          })
+          replyLocal("Review the customer and already-received payment before recording the advance.", "info")
+        } catch (error) {
+          if (!ctrl.signal.aborted) replyLocal(error instanceof Error ? error.message : "Could not prepare the advance.", "error")
+        } finally {
+          lock.current = false
+          setWorking(false)
+        }
+        return true
+      }
       const exactReturn = parseVoiceReturn(text)
       if (exactReturn) {
         if ("message" in exactReturn) { replyLocal(exactReturn.message, "info"); return true }
@@ -662,6 +727,8 @@ export function useVoicePlan(
   )
   return {
     route, working, proposal, respond, reset, enabled,
+    advanceAcknowledged: Boolean(proposal?.id && advanceAcknowledgedFor === proposal.id),
+    acknowledgeAdvance: (accepted: boolean) => setAdvanceAcknowledgedFor(accepted && proposal?.advanceReview ? proposal.id : null),
     refundAcknowledged: Boolean(proposal?.id && refundAcknowledgedFor === proposal.id),
     acknowledgeRefund: (accepted: boolean) => setRefundAcknowledgedFor(accepted && proposal?.returnReview?.refund ? proposal.id : null),
   }

@@ -1,4 +1,5 @@
 "use client"
+import { parseCustomerAdvance } from "@/lib/digi-ai/customer-advance"
 import { parseVoiceReturn } from "@/lib/digi-ai/voice-return"
 import { parseCsvReport } from "@/lib/digi-ai/csv-reports"
 import { useTheme } from "next-themes"
@@ -1107,9 +1108,11 @@ export function DigiAiPanel({
       ])
       setBusy(true)
       const returnRequest = parseVoiceReturn(text)
-      if (livePlanner.proposal?.csv || livePlanner.proposal?.returnReview || returnRequest || parseCsvReport(text)) {
+      const advanceRequest = parseCustomerAdvance(text)
+      if (livePlanner.proposal?.advanceReview || livePlanner.proposal?.csv ||
+          livePlanner.proposal?.returnReview || advanceRequest || returnRequest || parseCsvReport(text)) {
         if (!livePlanner.proposal && currentButlerContext(butler.current, Date.now()).pending) {
-          const message = returnRequest ? "Answer the previous question before requesting a return." : "Answer the previous question before requesting a CSV."
+          const message = advanceRequest ? "Answer the previous question before requesting an advance." : returnRequest ? "Answer the previous question before requesting a return." : "Answer the previous question before requesting a CSV."
           addAssistant(message, "info")
           void speakText(message, true)
         } else {
@@ -2101,8 +2104,8 @@ export function DigiAiPanel({
             {planner.working && <p role="status" className="text-xs">Checking shop actions…</p>}
             {planner.proposal && (
               <section className="shrink-0 rounded-xl border bg-card p-3 text-xs" aria-label="Voice action review">
-                <strong>{planner.proposal.csv ? "Review CSV download" : planner.proposal.returnReview ? "Review return record" : "Review changes"}</strong>
-                {!planner.proposal.csv && <ol className="my-2 max-h-32 list-decimal overflow-auto pl-4">
+                <strong>{planner.proposal.advanceReview ? "Review customer advance" : planner.proposal.csv ? "Review CSV download" : planner.proposal.returnReview ? "Review return record" : "Review changes"}</strong>
+                {planner.proposal.steps.length > 0 && <ol className="my-2 max-h-32 list-decimal overflow-auto pl-4">
                   {planner.proposal.steps.map(({tool,...fields},index)=>(
                     <li key={index} className="mb-1 break-words">
                       {tool.replaceAll("_"," ")} · {Object.entries(fields).map(([key,value])=>key+" "+(Array.isArray(value)?value.map(p=>p.method+" ₹"+p.amount+(p.reference?" "+p.reference:"")).join(", ")||"credit":String(value))).join(" · ")}
@@ -2110,6 +2113,12 @@ export function DigiAiPanel({
                   ))}
                 </ol>}
                 <p className="mb-2 max-h-24 overflow-auto whitespace-pre-line">{planner.proposal.preview.results.join("\n")}</p>
+                {planner.proposal.advanceReview && (
+                  <label className="mb-2 flex items-center gap-2">
+                    <input type="checkbox" checked={planner.advanceAcknowledged} onChange={event => planner.acknowledgeAdvance(event.target.checked)} />
+                    I already received this payment outside DigiVoice
+                  </label>
+                )}
                 {planner.proposal.returnReview?.refund && (
                   <label className="mb-2 flex items-center gap-2">
                     <input type="checkbox" checked={planner.refundAcknowledged} onChange={event => planner.acknowledgeRefund(event.target.checked)} />
