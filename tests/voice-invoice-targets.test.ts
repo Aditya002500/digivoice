@@ -64,3 +64,30 @@ test("a customer phone in a planned payment is always a full selector, never a s
     { tool: "payment", customer: "1234", amount: 2, method: "upi" },
   ]), /full 10-digit/)
 })
+
+test("standalone invoice documents require exact saved invoice identity", () => {
+  const seed = createSeedState()
+  const baseBill = seed.invoices[0]!
+  const first = { ...baseBill, number: "SHOP-2026-001", customerEmail: "shopper@example.test" }
+  const next = { ...baseBill, id: "another-bill", number: "NEW-2026-002" }
+  const base = { ...seed, invoices: [first, next] }
+  const before = structuredClone(base)
+  for (const text of [
+    "Download invoice shop-2026-001 as PDF",
+    "Please download the PDF for bill SHOP-2026-001.",
+    "बिल SHOP-२०२६-००१ का पीडीएफ डाउनलोड करो",
+  ]) {
+    const plan = preparePlan(base, localPlan(text)!)
+    assert.equal(plan.state, base)
+    assert.deepEqual(plan.effects, [{ tool: "invoice_file", invoice: first.number, mode: "pdf" }])
+  }
+  const draft = localPlan("Open a Gmail draft for invoice shop-2026-001")!
+  assert.deepEqual(preparePlan(base, draft).effects, [{ tool: "invoice_file", invoice: first.number, mode: "email" }])
+  assert.throws(() => preparePlan({ ...base, invoices: [{ ...first, customerEmail: "" }] }, draft), /Add a customer email/)
+  assert.throws(() => preparePlan({ ...base, invoices: [first, { ...next, number: first.number }] }, draft), /Multiple matches/)
+  assert.throws(() => preparePlan(base, localPlan("Download invoice SHOP-2026")!), /Could not find/)
+  assert.equal(localPlan("Download current invoice")?.[0]?.tool, "clarify")
+  assert.equal(localPlan("Download invoice SHOP-2026-001 and send it"), null)
+  assert.equal(localPlan("Send invoice SHOP-2026-001 to shopper@example.test"), null)
+  assert.deepEqual(base, before)
+})

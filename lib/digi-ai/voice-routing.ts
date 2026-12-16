@@ -283,6 +283,36 @@ function shopSetting(text: string, activeView?: string): Operation[] | null {
       )
 }
 
+function invoiceDocument(text: string): Operation[] | null {
+  const id = "([a-z0-9]+(?:-[a-z0-9]+)+)"
+  const directPdf = new RegExp(
+    "^(?:download|save)\\s+(?:the\\s+)?(?:pdf\\s+(?:for|of)\\s+)?(?:invoice|bill)\\s+" + id + "(?:\\s+(?:as\\s+)?pdf)?$",
+    "i"
+  ).exec(text)
+  const spokenPdf = new RegExp(
+    "^(?:invoice|bill|इनवॉइस|बिल)\\s+" + id + "\\s+(?:(?:ki|का)\\s+)?(?:pdf|पीडीएफ|पीडीएफ़)\\s+(?:download\\s+(?:karo|kar do)|डाउनलोड\\s+(?:करो|कर दो|करें))$",
+    "i"
+  ).exec(text)
+  const draft = new RegExp(
+    "^(?:prepare|open)\\s+(?:a\\s+|the\\s+)?(?:gmail\\s+|email\\s+)?draft\\s+(?:for|of)\\s+(?:invoice|bill)\\s+" + id + "$",
+    "i"
+  ).exec(text)
+  const number = directPdf?.[1] ?? spokenPdf?.[1] ?? draft?.[1]
+  if (number) {
+    const file = operation.safeParse({
+      tool: "invoice_file",
+      invoice: number,
+      mode: draft ? "email" : "pdf",
+    })
+    return file.success
+      ? [file.data]
+      : clarification("Give the exact invoice number as shown on the bill.")
+  }
+  if (/^(?:download|save)\s+(?:the\s+)?(?:(?:pdf\s+(?:for|of)\s+)?(?:invoice|bill)(?:\s+(?:pdf|as pdf|current|latest|last))?|(?:my |the )?(?:latest|last|current)\s+(?:invoice|bill))$/i.test(text))
+    return clarification("Give the exact invoice number to download, such as INV-00001.")
+  return null
+}
+
 export function localPlan(
   raw: string,
   activeView?: string
@@ -311,6 +341,8 @@ export function localPlan(
     return parsed.success ? [parsed.data] : clarification("Specify a positive payment amount with up to two decimal places.")
   }
   if (compoundRequest(text)) return null
+  const document = invoiceDocument(latinDigits(text))
+  if (document) return document
 
   if (
     /^(?:go back|back|show the previous screen|previous screen|pichle screen par jao|peeche jao|वापस जाओ|पीछे जाओ|पिछली स्क्रीन दिखाओ)$/i.test(

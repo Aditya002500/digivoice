@@ -370,7 +370,15 @@ export function useVoicePlan(
               draft.opener = null
               messages.push("Opened Gmail draft for " + bill.number)
             } else {
-              ;(await invoicePdf(bill, state.shop)).save(bill.number + ".pdf")
+              const workspace = latest.current.shop.getWorkspaceSnapshot()
+              const pdf = await invoicePdf(bill, state.shop)
+              const currentShop = latest.current.shop
+              if (
+                currentShop.historyKey !== plan.owner ||
+                currentShop.getWorkspaceSnapshot() !== workspace
+              )
+                throw Error("Shop records changed before the PDF was ready. Repeat the request.")
+              pdf.save(bill.number + ".pdf")
               messages.push("PDF download requested for " + bill.number)
             }
           }
