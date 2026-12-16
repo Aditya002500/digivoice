@@ -23,6 +23,7 @@ import AvatarPicker, {
 import HoldButton from "@/components/kokonutui/hold-button"
 import SaveStatus from "@/components/kokonutui/save-status"
 import SwitchButton from "@/components/kokonutui/switch-button"
+import { PwaInstallCard } from "@/components/digivoice/pwa"
 import { LabelChip, Panel, SectionHeader } from "@/components/digivoice/ui"
 import {
   ActionButton,
@@ -218,6 +219,8 @@ export default function SettingsView() {
         eyebrow="Settings"
         title="Shop setup"
       />
+
+      <PwaInstallCard />
 
       <div className="grid gap-4 xl:grid-cols-[1.4fr_0.9fr]">
         <Panel className="p-4">

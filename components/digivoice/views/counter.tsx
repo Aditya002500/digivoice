@@ -149,12 +149,12 @@ export default function CounterView() {
         title="Billing counter"
       />
 
-      <div className="flex gap-2 overflow-x-auto pb-1">
+      <div className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto overscroll-x-contain pb-1">
         {activeCarts.map((order) => (
           <button
             aria-current={order.id === activeOrder.id ? "true" : undefined}
             className={cn(
-              "flex min-w-[170px] shrink-0 flex-col items-start gap-1 rounded-2xl border px-3 py-2 text-left transition",
+              "flex w-[170px] shrink-0 snap-start flex-col items-start gap-1 rounded-2xl border px-3 py-2 text-left transition",
               order.id === activeOrder.id
                 ? "border-primary/40 bg-primary text-primary-foreground shadow-[0_14px_30px_-22px_rgba(0,0,80,0.9)]"
                 : "border-border/70 bg-card/60 hover:border-ring/40 hover:bg-card"
@@ -203,6 +203,7 @@ export default function CounterView() {
         <div className="flex min-w-[190px] shrink-0 items-center gap-2 rounded-2xl border border-border/60 border-dashed bg-card/35 p-2">
           <input
             aria-label="New customer name"
+            autoComplete="off"
             className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background/70 px-2 text-xs outline-none focus:border-ring"
             onChange={(event) => setNewName(event.target.value)}
             placeholder="Priya…"
@@ -210,7 +211,7 @@ export default function CounterView() {
           />
           <button
             aria-label="Open cart"
-            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"
+            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-40 sm:size-8"
             disabled={activeCarts.length >= (state.shop.maxActiveCarts ?? 5)}
             onClick={() => {
               const result = createOrder(newName.trim() || undefined)
@@ -224,8 +225,8 @@ export default function CounterView() {
         </div>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[1.6fr_1fr]">
-        <div className="space-y-4">
+      <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        <div className="min-w-0 space-y-4">
           <Panel className="overflow-hidden">
             <div className="border-border/60 border-b bg-card/50 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -321,8 +322,8 @@ export default function CounterView() {
                     const step = stepForUnit(item.unit)
                     return (
                       <li className="py-3 first:pt-0 last:pb-0" key={item.id}>
-                        <div className="flex flex-wrap items-start gap-2">
-                          <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 sm:items-start">
+                          <div className="min-w-0 basis-full sm:flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <p className="font-medium text-sm">{item.name}</p>
                               {itemDiscountPaise(item, item.lineTotalPaise) > 0 ? (
@@ -339,7 +340,7 @@ export default function CounterView() {
                           <div className="flex items-center gap-1.5">
                             <button
                               aria-label={`Reduce ${item.name} quantity`}
-                              className="flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground disabled:opacity-40"
+                              className="flex size-11 touch-manipulation items-center justify-center rounded-full sm:size-7 border border-border bg-card text-muted-foreground transition hover:text-foreground disabled:opacity-40"
                               disabled={!editable}
                               onClick={() => {
                                 const result = setItemQuantity(
@@ -353,7 +354,7 @@ export default function CounterView() {
                             >
                               <Minus className="size-3" />
                             </button>
-                            <span className="min-w-12 text-center font-semibold text-xs tabular">
+                            <span className="min-w-10 text-center font-semibold text-xs tabular sm:min-w-12">
                               {formatQty(item.quantity)}{" "}
                               <span className="font-normal text-[10px] text-muted-foreground">
                                 {UNIT_META[item.unit].short}
@@ -361,7 +362,7 @@ export default function CounterView() {
                             </span>
                             <button
                               aria-label={`Increase ${item.name} quantity`}
-                              className="flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground disabled:opacity-40"
+                              className="flex size-11 touch-manipulation items-center justify-center rounded-full sm:size-7 border border-border bg-card text-muted-foreground transition hover:text-foreground disabled:opacity-40"
                               disabled={!editable}
                               onClick={() => {
                                 const result = setItemQuantity(
@@ -397,12 +398,12 @@ export default function CounterView() {
                               />
                               <span className="text-[10px] text-muted-foreground">%</span>
                             </label>
-                            <span className="min-w-20 text-right font-semibold text-sm tabular">
+                            <span className="min-w-14 text-right font-semibold text-sm tabular sm:min-w-20">
                               {formatINR(item.lineTotalPaise)}
                             </span>
                             <button
                               aria-label={`Remove ${item.name}`}
-                              className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40 dark:hover:bg-red-500/10"
+                              className="flex size-11 touch-manipulation items-center justify-center rounded-full sm:size-7 text-muted-foreground transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40 dark:hover:bg-red-500/10"
                               disabled={!editable}
                               onClick={() => reportResult(notify, removeItem(activeOrder.id, item.id))}
                               type="button"

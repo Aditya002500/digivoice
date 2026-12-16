@@ -1,11 +1,15 @@
 import type { Metadata, Viewport } from "next"
 
 import "./globals.css"
+import { PwaProvider } from "@/components/digivoice/pwa"
 import { ThemeProvider } from "@/components/theme-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
 export const metadata: Metadata = {
   title: "DigiVoice — Voice-first kirana counter",
+  applicationName: "DigiVoice",
+  appleWebApp: { capable: true, title: "DigiVoice", statusBarStyle: "default" },
+  icons: { apple: [{ url: "/pwa/apple-touch-180.png", sizes: "180x180", type: "image/png" }] },
   description:
     "Run the counter by voice: carts, queues, invoices and sales insights for your kirana store.",
 }
@@ -14,6 +18,7 @@ export const viewport: Viewport = {
   themeColor: "#f6f1e4",
   width: "device-width",
   initialScale: 1,
+  viewportFit: "cover",
 }
 
 export default function RootLayout({
@@ -33,7 +38,7 @@ export default function RootLayout({
       </head>
       <body className="min-h-svh overflow-x-clip">
         <ThemeProvider>
-          <TooltipProvider>{children}</TooltipProvider>
+          <PwaProvider><TooltipProvider>{children}</TooltipProvider></PwaProvider>
         </ThemeProvider>
       </body>
     </html>

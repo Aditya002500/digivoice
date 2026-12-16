@@ -5,6 +5,7 @@ import {PaymentFields,tendersFrom} from "./retail"
 import { logout } from "@/app/login/actions"
 import * as React from "react"
 import { useTheme } from "next-themes"
+import dynamic from "next/dynamic"
 import {
   BarChart3,
   Check,
@@ -23,7 +24,6 @@ import {
   X,
 } from "lucide-react"
 
-import FlowField from "@/components/kokonutui/flow-field"
 import ProfileDropdown from "@/components/kokonutui/profile-dropdown"
 import type { AccountTheme } from "@/components/kokonutui/profile-dropdown"
 import SwitchButton from "@/components/kokonutui/switch-button"
@@ -43,6 +43,29 @@ import InsightsView from "@/components/digivoice/views/insights"
 import SettingsView from "@/components/digivoice/views/settings"
 import { useDigiVoice, type AppView } from "@/lib/digivoice/store"
 import { cn } from "@/lib/utils"
+
+const DesktopFlowField = dynamic(() => import("@/components/kokonutui/flow-field"), { ssr: false })
+const DESKTOP_MOTION = "(min-width: 64rem) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)"
+function DesktopAmbient() {
+  const [enabled, setEnabled] = React.useState(false)
+  React.useEffect(() => {
+    const query = window.matchMedia(DESKTOP_MOTION)
+    const refresh = () => setEnabled(query.matches)
+    refresh()
+    query.addEventListener("change", refresh)
+    return () => query.removeEventListener("change", refresh)
+  }, [])
+  return enabled ? (
+    <div aria-hidden="true" data-testid="desktop-ambient">
+      <DesktopFlowField
+        className="fixed inset-0 text-[color:var(--leaf)] opacity-[0.16] dark:opacity-[0.22]"
+        density={0.7}
+        interactive
+        speed={0.55}
+      />
+    </div>
+  ) : null
+}
 
 const NAV: {
   id: AppView
@@ -172,7 +195,8 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
       return
     }
     if (voiceOpen && !window.matchMedia("(min-width: 1024px)").matches) {
-      voiceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      voiceRef.current?.scrollIntoView({ behavior: reduce ? "instant" : "smooth", block: "start" })
     }
   }, [voiceOpen])
 
@@ -219,7 +243,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
   const urgent = activeCarts.filter((order) => order.priority === "URGENT").length
 
   return (
-    <div className="relative min-h-svh overflow-x-clip">
+    <div className="dv-shell relative min-h-svh overflow-x-clip">
       <a
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:rounded-full focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
         href="#app-main"
@@ -228,12 +252,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
       </a>
 
       <div aria-hidden="true" className="app-canvas fixed inset-0" />
-      <FlowField
-        className="fixed inset-0 text-[color:var(--leaf)] opacity-[0.16] dark:opacity-[0.22]"
-        density={0.7}
-        interactive
-        speed={0.55}
-      />
+      <DesktopAmbient />
 
       <div className="relative z-10 flex min-h-svh">
         <aside className="no-print sticky top-0 hidden h-svh w-[248px] overflow-y-auto shrink-0 flex-col border-border/60 border-r bg-card/35 px-4 py-4 backdrop-blur-md lg:flex">
@@ -341,7 +360,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="no-print sticky top-0 z-30 border-border/60 border-b bg-background/70 px-3 py-2.5 backdrop-blur-xl sm:px-4 lg:px-6">
+          <header className="dv-header no-print sticky top-0 z-30 border-border/60 border-b bg-background/70 px-3 py-2.5 backdrop-blur-xl sm:px-4 lg:px-6">
             <div className="flex items-center gap-2">
               <div className="flex items-center gap-2 lg:hidden">
                 <ShopMark className="size-9" />
@@ -363,7 +382,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
                 <button
                   aria-expanded={voiceOpen}
                   aria-label="Toggle Digi"
-                  className="flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground xl:hidden"
+                  className="flex size-11 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground sm:size-9 xl:hidden"
                   onClick={toggleDigiAi}
                   type="button"
                 >
@@ -432,7 +451,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
           </header>
 
           <main
-            className="no-print mx-auto w-full max-w-[1460px] flex-1 px-3 pt-4 pb-28 sm:px-4 lg:px-6 lg:pb-10"
+            className="dv-main no-print mx-auto w-full max-w-[1460px] flex-1 px-3 pt-4 pb-28 sm:px-4 lg:px-6 lg:pb-10"
             id="app-main"
           >
             <div className={cn("flex flex-col gap-4", voiceOpen && "lg:flex-row lg:items-start")}>
@@ -472,7 +491,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
               {voiceOpen ? (
                 <section
                   aria-label="Digi"
-                  className="panel order-first h-[calc(100dvh-16rem)] min-h-[19rem] w-full shrink-0 scroll-mt-28 overflow-hidden p-4 lg:sticky lg:top-28 lg:order-last lg:h-[calc(100dvh-8rem)] lg:w-[340px] xl:w-[380px]"
+                  className="dv-digi panel order-first h-[calc(100dvh-16rem)] min-h-[19rem] w-full shrink-0 scroll-mt-28 overflow-hidden p-4 lg:sticky lg:top-28 lg:order-last lg:h-[calc(100dvh-8rem)] lg:w-[340px] xl:w-[380px]"
                   ref={voiceRef}
                 >
                   <DigiAiPanel onClose={() => setVoiceOpen(false)} onOpenInvoice={requestInvoice} onOpenCustomer={customerFocus.open} />
@@ -485,7 +504,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
 
       <nav
         aria-label="Mobile navigation"
-        className="no-print fixed inset-x-3 bottom-3 z-40 flex h-14 items-center justify-around rounded-full border border-border/70 bg-card/90 px-1.5 shadow-[0_22px_60px_-30px_rgba(0,0,80,0.7)] backdrop-blur-xl lg:hidden"
+        className="dv-dock no-print fixed inset-x-3 bottom-3 z-40 flex h-14 items-center justify-around rounded-full border border-border/70 bg-card/90 px-1.5 shadow-[0_22px_60px_-30px_rgba(0,0,80,0.7)] backdrop-blur-xl lg:hidden"
       >
         {NAV.slice(0, 4).map((item) => {
           const active = view === item.id
@@ -522,7 +541,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
       <button
         aria-expanded={voiceOpen}
         aria-label="Toggle Digi"
-        className="no-print fixed right-4 bottom-20 z-40 flex size-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[0_18px_40px_-18px_rgba(0,0,80,0.9)] lg:hidden"
+        className="dv-mic-fab no-print fixed right-4 bottom-20 z-40 flex size-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[0_18px_40px_-18px_rgba(0,0,80,0.9)] lg:hidden"
         onClick={toggleDigiAi}
         type="button"
       >
@@ -540,7 +559,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
           <div
             aria-label="All sections"
             aria-modal="true"
-            className="panel absolute inset-x-3 bottom-20 max-h-[60dvh] overscroll-contain overflow-y-auto p-3"
+            className="dv-menu panel absolute inset-x-3 bottom-20 max-h-[60dvh] overscroll-contain overflow-y-auto p-3"
             role="dialog"
           >
             <div className="mb-2 flex items-center justify-between px-1">
@@ -661,7 +680,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
         <div
           aria-live="polite"
           className={cn(
-            "no-print fixed inset-x-3 bottom-20 z-[70] flex items-start gap-2.5 rounded-2xl border p-3 shadow-[0_22px_60px_-30px_rgba(0,0,80,0.8)] sm:inset-x-auto sm:right-4 sm:bottom-4 sm:max-w-sm",
+            "dv-toast no-print fixed inset-x-3 bottom-20 z-[70] flex items-start gap-2.5 rounded-2xl border p-3 shadow-[0_22px_60px_-30px_rgba(0,0,80,0.8)] sm:inset-x-auto sm:right-4 sm:bottom-4 sm:max-w-sm",
             notice.tone === "success"
               ? "border-emerald-200 bg-emerald-50 text-emerald-950 dark:border-emerald-500/30 dark:bg-emerald-950 dark:text-emerald-50"
               : notice.tone === "error"

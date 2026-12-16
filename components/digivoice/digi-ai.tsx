@@ -1708,7 +1708,7 @@ export function DigiAiPanel({
   const microphone = (
     <button
       aria-label={transcribing ? "Transcribing your question" : commandsMode ? "Record a shop command" : "Record a question for Digi"}
-      className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-hidden hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-60"
+      className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-hidden sm:size-8 hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-60"
       disabled={transcribing || busy || planner.working || pending?.busy}
       title={`Transcriptions this session: ${voiceStats.succeeded} succeeded, ${voiceStats.failed} failed, ${voiceStats.retries} retries`}
       onClick={() => void toggleRecording()}
@@ -1719,8 +1719,8 @@ export function DigiAiPanel({
   )
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3.5">
-      <div className="flex items-start justify-between gap-3">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 sm:gap-3.5">
+      <div className="flex items-start justify-between gap-2 sm:gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="relative flex size-2">
@@ -1735,7 +1735,7 @@ export function DigiAiPanel({
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             aria-label={soundOn ? "Mute spoken replies" : "Unmute spoken replies"}
-            className="flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground"
+            className="flex size-11 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground sm:size-7"
             onClick={() => {
               try {
                 voicePreferences.update({ spoken: !readVoicePreferences().spoken })
@@ -1749,7 +1749,7 @@ export function DigiAiPanel({
           </button>
           <button
             aria-label="Start a new Digi conversation"
-            className="flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground"
+            className="flex size-11 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground sm:size-7"
             onClick={() => void newConversation()}
             title="New conversation"
             type="button"
@@ -1758,7 +1758,7 @@ export function DigiAiPanel({
           </button>
           <button
             aria-label="Close Digi"
-            className="flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground"
+            className="flex size-11 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground sm:size-7"
             onClick={onClose}
             type="button"
           >
@@ -1774,7 +1774,7 @@ export function DigiAiPanel({
             type="button"
             aria-pressed={commandsMode === isCommands}
             disabled={modeLocked || hasPendingReview}
-            className={cn("rounded-lg px-2 py-1.5 text-xs focus-visible:ring-2 disabled:opacity-60", commandsMode === isCommands && "bg-primary text-primary-foreground")}
+            className={cn("min-h-11 rounded-lg px-2 py-1.5 text-xs focus-visible:ring-2 sm:min-h-0 disabled:opacity-60", commandsMode === isCommands && "bg-primary text-primary-foreground")}
             onClick={() => { setCommandsMode(isCommands); setMessageError("") }}
           >
             {label}
@@ -2262,16 +2262,16 @@ export function DigiAiPanel({
                   maxLength={512}
                   value={commandDraft}
                   onChange={(event) => setCommandDraft(event.target.value)}
-                  className="mt-1 block w-full resize-y rounded-lg border border-border bg-background p-2"
+                  className="mt-1 block w-full resize-y rounded-lg border border-border bg-background p-2 max-sm:max-h-32"
                   placeholder="Type a shop action or record one"
                 />
               </label>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] text-muted-foreground">Check what Digi heard before running it.</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 flex-1 text-[10px] text-muted-foreground">Check what Digi heard before running it.</p>
                 <div className="flex items-center gap-2">
                   {microphone}
                   <button type="submit" disabled={!commandDraft.trim() || modeLocked || pending?.busy}
-                    className="rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-60">
+                    className="min-h-11 rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-60 sm:min-h-0">
                     Run command
                   </button>
                 </div>

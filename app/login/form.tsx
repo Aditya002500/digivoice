@@ -24,8 +24,8 @@ export function LoginForm({
     reset: "Save new password",
   }
   return (
-    <main className="app-canvas grid min-h-svh place-items-center p-4">
-      <section className="panel w-full max-w-sm space-y-4 p-6">
+    <main className="app-canvas grid min-h-svh place-items-center pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))]">
+      <section className="panel w-full min-w-0 max-w-sm space-y-4 p-4 sm:p-6">
         <p>DigiVoice</p>
         {accountEnabled && !reset && (
           <p className="text-sm text-muted-foreground">
@@ -45,7 +45,7 @@ export function LoginForm({
                 name="email"
                 required
                 type="email"
-                className="block w-full rounded-lg border p-2"
+                className="block min-h-11 w-full rounded-lg border p-2 text-base"
               />
             </label>
           )}
@@ -60,7 +60,7 @@ export function LoginForm({
                 }
                 minLength={mode === "login" ? 1 : 8}
                 required
-                className="block w-full rounded-lg border p-2"
+                className="block min-h-11 w-full rounded-lg border p-2 text-base"
               />
             </label>
           )}
@@ -72,7 +72,7 @@ export function LoginForm({
             pendingLabel="Please wait…"
             particles={false}
             disabled={pending}
-            className="w-full"
+            className="min-h-11 w-full"
           >
             {labels[mode]}
           </ParticleButton>
@@ -82,7 +82,7 @@ export function LoginForm({
               disabled={pending}
               name="mode"
               value="google"
-              className="w-full rounded-lg border p-2"
+              className="min-h-11 w-full rounded-lg border p-2"
             >
               Continue with Google
             </button>
@@ -97,7 +97,8 @@ export function LoginForm({
                 disabled={pending}
                 key={m}
                 onClick={() => setMode(m)}
-                className="underline"
+                type="button"
+                className="min-h-11 underline"
               >
                 {m === "forgot" ? "Forgot password?" : labels[m]}
               </button>
@@ -105,11 +106,11 @@ export function LoginForm({
         </div>
         {!reset && (
           <div className="space-y-1 border-t pt-3 text-sm">
-            <Link href="/demo" className="font-semibold text-primary underline">
+            <Link href="/demo" className="inline-flex min-h-11 items-center font-semibold text-primary underline">
               Try the demo shop
             </Link>
             <p className="text-muted-foreground">Public demo login</p>
-            <p>
+            <p className="break-words">
               Email <code>{demoEmail}</code>
             </p>
             <p>
