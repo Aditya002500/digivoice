@@ -139,7 +139,7 @@ test("an expense is recorded only after confirmation and persists across reload"
   await page.getByRole("button", { name: "Not now" }).click()
   await ask("Show today's expenses")
   await expect(
-    page.getByText("Today's recorded expenses total ₹0.00, sir.")
+    page.getByText("Today: recorded expenses total ₹0.00, sir.")
   ).toBeVisible()
 
   await ask("Record ₹500 electricity expense")
@@ -150,7 +150,7 @@ test("an expense is recorded only after confirmation and persists across reload"
   await page.reload()
   await ask("Show today's expenses")
   await expect(
-    page.getByText("Today's recorded expenses total ₹500.00, sir.")
+    page.getByText("Today: recorded expenses total ₹500.00, sir.")
   ).toBeVisible()
 })
 
