@@ -35,6 +35,7 @@ import DashboardView from "@/components/digivoice/views/dashboard"
 import CounterView from "@/components/digivoice/views/counter"
 import QueueView from "@/components/digivoice/views/queue"
 import CatalogueView from "@/components/digivoice/views/catalogue"
+import { findInvoiceForNavigation, focusedInvoice, type InvoiceFocus } from "@/lib/digi-ai/invoice-navigation"
 import InvoicesView from "@/components/digivoice/views/invoices"
 import CustomersView from "@/components/digivoice/views/customers"
 import InsightsView from "@/components/digivoice/views/insights"
@@ -73,6 +74,9 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
   const {
     hydrated,
     state,
+    historyKey,
+    getWorkspaceOwner,
+    getWorkspaceSnapshot,
     view,
     setView,
     activeOrder,
@@ -87,6 +91,53 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
     notify,
   } = useDigiVoice()
   const { theme, setTheme } = useTheme()
+  const [invoiceFocus, setInvoiceFocus] = React.useState<InvoiceFocus | null>(null)
+  const focusSequence = React.useRef(0)
+  const pendingFocus = React.useRef<{
+    target: InvoiceFocus
+    finish: (opened: boolean) => void
+  } | null>(null)
+  const requestInvoice = React.useCallback(async (number: string) => {
+    const match = findInvoiceForNavigation(getWorkspaceSnapshot().invoices, number)
+    if (!match.record) throw Error(match.error)
+    pendingFocus.current?.finish(false)
+    const target: InvoiceFocus = {
+      token: ++focusSequence.current,
+      owner: getWorkspaceOwner(),
+      scope: historyKey,
+      id: match.record.id,
+      number: match.record.number,
+    }
+    const opened = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
+        window.clearTimeout(timeout)
+        if (pendingFocus.current?.target.token === target.token) pendingFocus.current = null
+        resolve(ok)
+      }
+      const timeout = window.setTimeout(() => finish(false), 1000)
+      pendingFocus.current = { target, finish }
+      setInvoiceFocus(target)
+      setView("invoices")
+    })
+    if (!opened) throw Error("Could not verify that invoice " + target.number + " opened. Check the register and try again.")
+    return target.number
+  }, [getWorkspaceOwner, getWorkspaceSnapshot, historyKey, setView])
+
+  const confirmInvoiceDetail = React.useCallback((target: InvoiceFocus, shownId: string | undefined) => {
+    const pending = pendingFocus.current
+    if (!pending || pending.target.token !== target.token) return
+    const live = focusedInvoice(getWorkspaceSnapshot().invoices, target, historyKey, getWorkspaceOwner())
+    pending.finish(Boolean(shownId && shownId === live?.id))
+  }, [getWorkspaceOwner, getWorkspaceSnapshot, historyKey])
+  const releaseInvoiceFocus = React.useCallback(() => {
+    pendingFocus.current?.finish(false)
+    setInvoiceFocus(null)
+  }, [])
+  React.useLayoutEffect(() => {
+    if (view !== "invoices" && invoiceFocus) releaseInvoiceFocus()
+  }, [invoiceFocus, releaseInvoiceFocus, view])
+  React.useEffect(() => () => pendingFocus.current?.finish(false), [])
+
   async function approveAction() {
     let tenders
     const fields=document.getElementById("checkout-fields") as HTMLFormElement|null
@@ -410,7 +461,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
                 {view === "counter" ? <CounterView /> : null}
                 {view === "queue" ? <QueueView /> : null}
                 {view === "catalogue" ? <CatalogueView /> : null}
-                {view === "invoices" ? <InvoicesView /> : null}
+                {view === "invoices" ? <InvoicesView focus={invoiceFocus} onDetail={confirmInvoiceDetail} onManualSelection={releaseInvoiceFocus} /> : null}
                 {view === "customers" ? <CustomersView /> : null}
                 {view === "insights" ? <InsightsView /> : null}
                 {view === "settings" ? <SettingsView /> : null}
@@ -422,7 +473,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
                   className="panel order-first h-[calc(100dvh-16rem)] min-h-[19rem] w-full shrink-0 scroll-mt-28 overflow-hidden p-4 lg:sticky lg:top-28 lg:order-last lg:h-[calc(100dvh-8rem)] lg:w-[340px] xl:w-[380px]"
                   ref={voiceRef}
                 >
-                  <DigiAiPanel onClose={() => setVoiceOpen(false)} />
+                  <DigiAiPanel onClose={() => setVoiceOpen(false)} onOpenInvoice={requestInvoice} />
                 </section>
               ) : null}
             </div>

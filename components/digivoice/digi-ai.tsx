@@ -71,6 +71,7 @@ import {
 } from "@/lib/digi-ai/tool-schemas"
 import { planButlerTurn, type ButlerTurn } from "@/lib/digi-ai/butler-turn"
 import { currentButlerContext, type ButlerContext } from "@/lib/digi-ai/butler-context"
+import { parseInvoiceNavigation } from "@/lib/digi-ai/invoice-navigation"
 import { readStandaloneInvoiceStatus } from "@/lib/digi-ai/invoice-status"
 import { resolveExactCustomerReport } from "@/lib/digi-ai/browser-reads"
 import { butlerIssue, butlerLanguage, localize, readToolResult, toolResult } from "@/lib/digi-ai/butler-responses"
@@ -269,8 +270,10 @@ function pickBrowserVoice(hindi: boolean) {
 
 export function DigiAiPanel({
   onClose,
+  onOpenInvoice,
 }: {
   onClose: () => void
+  onOpenInvoice: (number: string) => Promise<string>
 }) {
   const {
     state,
@@ -1095,6 +1098,24 @@ export function DigiAiPanel({
         { id: localId("ask"), role: "user", text: display, via },
       ])
       setBusy(true)
+      const invoiceNavigation = livePlanner.proposal ? null : parseInvoiceNavigation(text)
+      if (invoiceNavigation) {
+        try {
+          if (currentButlerContext(butler.current, Date.now()).pending) {
+            replyButler("Answer the previous question before opening an invoice.", "info")
+          } else if (!invoiceNavigation.number) {
+            replyButler("Give the full invoice number to open.", "info")
+          } else {
+            const number = await onOpenInvoice(invoiceNavigation.number)
+            replyButler("Opened invoice " + number + ".", "info")
+          }
+        } catch (error) {
+          replyButler(error instanceof Error ? error.message : "Could not open that invoice.", "error")
+        } finally {
+          setBusy(false)
+        }
+        return
+      }
       const invoiceStatus = livePlanner.proposal
         ? undefined
         : readStandaloneInvoiceStatus(text, stateRef.current)
@@ -1351,6 +1372,7 @@ export function DigiAiPanel({
       stampReview,
       commandsMode,
       handleResponse,
+      onOpenInvoice,
       rag,
       replyButler,
       requestConfirmation,

@@ -17,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react"
 
+import { focusedInvoice, type InvoiceFocus } from "@/lib/digi-ai/invoice-navigation"
 import { invoicePdf } from "@/lib/digivoice/invoice-file"
 import ReceiptPrinter from "@/components/kokonutui/receipt-printer"
 import {
@@ -75,10 +76,18 @@ const emailLabel: Record<EmailStatus, string> = {
   FAILED: "Failed",
 }
 
-export default function InvoicesView() {
-  const { state, notify, requestConfirmation, setView } = useDigiVoice()
-  const [query, setQuery] = React.useState("")
-  const [filter, setFilter] = React.useState<InvoiceFilter>("all")
+export default function InvoicesView({
+  focus, onDetail, onManualSelection,
+}: {
+  focus: InvoiceFocus | null
+  onDetail: (focus: InvoiceFocus, shownId: string | undefined) => void
+  onManualSelection: () => void
+}) {
+  const { state, historyKey, getWorkspaceOwner, notify, requestConfirmation, setView } = useDigiVoice()
+  const [manualQuery, setQuery] = React.useState("")
+  const [manualFilter, setFilter] = React.useState<InvoiceFilter>("all")
+  const query = focus ? "" : manualQuery
+  const filter = focus ? "all" : manualFilter
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const readyOrders = state.orders.filter(
     (order) => order.status === "READY" && !order.invoiceId
@@ -115,7 +124,13 @@ export default function InvoicesView() {
       })
   }, [state.invoices, query, filter])
 
-  const selected = filtered.find((invoice) => invoice.id === selectedId) ?? filtered[0]
+  const selected = focus
+    ? focusedInvoice(state.invoices, focus, historyKey, getWorkspaceOwner())
+    : filtered.find((invoice) => invoice.id === selectedId) ?? filtered[0]
+  const detailRef = React.useRef<HTMLElement>(null)
+  React.useLayoutEffect(() => {
+    if (focus) onDetail(focus, detailRef.current?.dataset.invoiceId)
+  }, [focus, onDetail, selected?.id])
 
   return (
     <div className="space-y-4">
@@ -232,7 +247,13 @@ export default function InvoicesView() {
             <input
               aria-label="Search invoices"
               className={cn(inputClass, "pl-9")}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                if (focus) {
+                  setFilter("all")
+                  onManualSelection()
+                }
+                setQuery(event.target.value)
+              }}
               placeholder="INV-…, customer or email"
               value={query}
             />
@@ -254,7 +275,13 @@ export default function InvoicesView() {
                     : "border-border bg-card/70 text-muted-foreground hover:text-foreground"
                 )}
                 key={id}
-                onClick={() => setFilter(id)}
+                onClick={() => {
+                  if (focus) {
+                    setQuery("")
+                    onManualSelection()
+                  }
+                  setFilter(id)
+                }}
                 type="button"
               >
                 {label}
@@ -282,7 +309,14 @@ export default function InvoicesView() {
                         : "border-border/60 bg-card/55 hover:border-ring/30 hover:bg-card"
                     )}
                     key={invoice.id}
-                    onClick={() => setSelectedId(invoice.id)}
+                    onClick={() => {
+                      if (focus) {
+                        setQuery("")
+                        setFilter("all")
+                        onManualSelection()
+                      }
+                      setSelectedId(invoice.id)
+                    }}
                     type="button"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -320,12 +354,15 @@ export default function InvoicesView() {
 
         <div className="space-y-4">
           {selected ? (
-            <><Settlement key={selected.id} bill={selected}/><InvoiceDetail invoice={selected} onPrint={() => window.print()} /></>
+            <section aria-label="Invoice detail" className="space-y-4" data-invoice-id={selected.id} ref={detailRef}>
+              <Settlement key={selected.id} bill={selected} />
+              <InvoiceDetail invoice={selected} onPrint={() => window.print()} />
+            </section>
           ) : (
             <Panel className="grid min-h-[280px] place-items-center p-6">
               <EmptyBlock
                 action={
-                  readyOrders.length > 0 ? (
+                  focus ? undefined : readyOrders.length > 0 ? (
                     <ActionButton
                       onClick={() =>
                         requestConfirmation("GENERATE_INVOICE", readyOrders[0].id)
@@ -340,9 +377,11 @@ export default function InvoicesView() {
                     </ActionButton>
                   )
                 }
-                description="Mark a cart ready, then generate an invoice from it."
+                description={focus
+                  ? "Choose an invoice from the register or repeat the command."
+                  : "Mark a cart ready, then generate an invoice from it."}
                 icon={<ReceiptText className="size-5" />}
-                title="No invoice selected"
+                title={focus ? "Requested invoice unavailable" : "No invoice selected"}
               />
             </Panel>
           )}
