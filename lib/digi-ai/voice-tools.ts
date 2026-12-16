@@ -204,11 +204,15 @@ export const operation = z.discriminatedUnion("tool", [
   ),
   tool(
     "checkout",
-    "Mark ready and generate invoice for active cart, bill banao. Leave unpaid amount on credit",
-    { payments: z.array(payment).max(4) }
+    "Generate an invoice for the active cart or an explicitly named order. Leave unpaid amount on credit",
+    {
+      order: name.describe("Exact existing order code or full customer name, only if explicitly named").optional(),
+      payments: z.array(payment).max(4),
+    }
   ),
-  tool("payment", "Collect customer dues, jama, paid, भुगतान", {
-    customer: name,
+  tool("payment", "Collect customer dues or apply a receipt to one exact invoice; never infer a payment", {
+    customer: name.describe("Customer name or phone. Required when no invoice is specified").optional(),
+    invoice: invoice.optional(),
     ...payment.shape,
   }),
   tool("return_item", "Return a full invoice line and record refund", {

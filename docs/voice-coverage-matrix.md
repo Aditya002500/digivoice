@@ -14,6 +14,12 @@
 
 The table below is retained as an audit of the baseline. The changes above supersede the corresponding baseline gaps; release acceptance still requires the full live/synthetic boundaries in Phase 8.
 
+### Exact checkout and payment targets
+
+- A reviewed demand such as “Checkout order ORD-1049 and download the invoice” can use the local planner without a model. It issues and downloads the invoice for the verified order, even when another cart is open. A missing, closed, or ambiguous specified order never falls back to the active one.
+- A receipt such as “Record ₹200 through UPI on invoice INV-20261216-0001” applies to the exact invoice. A matching customer can be checked independently, and a customer name or phone conflict stops the write. Customer-wide payments remain available and use oldest-due-first allocation. Phone-based writes require a full number; read-only lookup is still allowed to use suffixes.
+- In a multi-step tool plan, “current invoice” can refer only to the invoice created earlier in that same review. A failed validation prevents the plan from being applied. Cash/UPI/card method is explicit; the shop owner must review and confirm every receipt.
+
 ## Eight phases against the brief
 
 | Phase / brief lines | Actual implementation at baseline | Gap and completion gate |

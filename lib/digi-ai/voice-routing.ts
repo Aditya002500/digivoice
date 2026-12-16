@@ -293,6 +293,23 @@ export function localPlan(
     .replace(/\s+(?:please|कृपया)$/i, "")
     .replace(/[ \t]+/g, " ")
     .trim()
+  // Resolve these well-defined multi-step flows without needing provider
+  // access. Codes are preserved verbatim; record existence is checked only
+  // against the current shop by preparePlan.
+  const checkout = /^(?:check\s*out|checkout)\s+(?:order|cart)\s+([a-z0-9]+(?:-[a-z0-9]+)+)(?:\s+and\s+download\s+(?:the\s+)?(?:invoice|bill|pdf))?$/i.exec(text)
+  if (checkout) {
+    const steps: Operation[] = [{ tool: "checkout", order: checkout[1], payments: [] }]
+    if (/\s+and\s+download\s/i.test(text))
+      steps.push({ tool: "invoice_file", invoice: "current", mode: "pdf" })
+    return steps
+  }
+  const byInvoice = /^(?:record|collect)\s+([0-9]+(?:\.[0-9]{1,2})?)\s*(?:rupees?\s+)?(?:(?:through|using|via)\s+)?(cash|upi|card|other)\s+(?:on|for|against)\s+(?:invoice|bill)\s+([a-z0-9]+(?:-[a-z0-9]+)+)$/i.exec(text.replace(/₹\s*/g, ""))
+  if (byInvoice) {
+    const parsed = operation.safeParse({
+      tool: "payment", invoice: byInvoice[3], amount: Number(byInvoice[1]), method: byInvoice[2].toLowerCase(),
+    })
+    return parsed.success ? [parsed.data] : clarification("Specify a positive payment amount with up to two decimal places.")
+  }
   if (compoundRequest(text)) return null
 
   if (

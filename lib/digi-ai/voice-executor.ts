@@ -27,7 +27,7 @@ import {
 import { intelligence } from "../digivoice/intelligence"
 import { applyWriteTool, runReadTool } from "./tool-executor"
 import { dateKeyInIst } from "./periods"
-import { sameNameOrPhonetic } from "./resolve"
+import { normalizeExactCustomerPhone, resolveCustomer, sameNameOrPhonetic } from "./resolve"
 
 function argumentsOf<T extends Operation>(operation: T) {
   const { tool, ...fields } = operation
@@ -83,6 +83,26 @@ function current(state: AppState) {
     "an active cart"
   )
 }
+function checkoutOrder(s: AppState, target?: string) {
+  if (!target) return current(s)
+  // Resolve an explicit reference without falling back to the active cart or
+  // a fuzzy match. Include closed carts in the code lookup so a stale code
+  // can't fall through to a customer who happens to have that name.
+  const byCode = s.orders.filter((o) => same(o.code, target))
+  const order = one(byCode.length
+    ? byCode
+    : s.orders.filter((o) => active(o) && same(o.customerName, target)), target)
+  if (!active(order)) throw Error("That order is already closed.")
+  return order
+}
+
+function exactInvoice(s: AppState, target: string, newBill: string) {
+  const code = same(target, "current") ? newBill : target
+  if (!code) throw Error("Specify the exact invoice number. No invoice was generated in this plan.")
+  return one(s.invoices.filter((i) => same(i.number, code)), "invoice " + code)
+}
+
+
 function saveOrder(s: AppState, o: Order) {
   return { ...s, orders: s.orders.map((row) => (row.id === o.id ? o : row)) }
 }
@@ -255,11 +275,7 @@ export function preparePlan(base: AppState, input: Operation[]) {
         effects.push(op)
         break
       case "invoice_file": {
-        const number = op.invoice === "current" ? newBill : op.invoice
-        const bill = one(
-          s.invoices.filter((i) => same(i.number, number)),
-          "invoice"
-        )
+        const bill = exactInvoice(s, op.invoice, newBill)
         if (op.mode === "email" && !bill.customerEmail)
           throw Error("Add a customer email before preparing a draft.")
         effects.push({ ...op, invoice: bill.number })
@@ -654,7 +670,7 @@ export function preparePlan(base: AppState, input: Operation[]) {
       }
 
       case "checkout": {
-        const cart = current(s)
+        const cart = checkoutOrder(s, op.order)
         const ready = saveOrder(s, { ...cart, status: "READY" })
         const sale = createInvoiceFor(
           ready,
@@ -684,39 +700,34 @@ export function preparePlan(base: AppState, input: Operation[]) {
         break
       }
       case "payment": {
-        const allProfiles = buildCustomerProfiles(
-          s.invoices,
-          s.payments,
-          s.orders,
-          s.customers
-        )
-        const byPhone = allProfiles.filter((c) => c.phone === op.customer)
-        const c = one(
-          byPhone.length
-            ? byPhone
-            : matchCustomer(allProfiles, op.customer, true),
-          op.customer
-        )
-        state = collect(
-          s,
-          c.key,
-          [
-            {
-              amountPaise: money(op.amount),
-              method: op.method,
-              reference: op.reference,
-            },
-          ],
-          undefined,
-          "voice"
-        )
-        results.push(
-          c.name +
-            " · " +
-            formatINR(money(op.amount)) +
-            " · balance " +
-            formatINR(c.outstandingPaise - money(op.amount))
-        )
+        const receipt = [{ amountPaise: money(op.amount), method: op.method, reference: op.reference }]
+        if (op.invoice) {
+          const bill = exactInvoice(s, op.invoice, newBill)
+          const suppliedPhone = normalizeExactCustomerPhone(op.customer ?? "")
+          const matchesName = op.customer && same(bill.customerName, op.customer)
+          const matchesPhone = Boolean(suppliedPhone && suppliedPhone === normalizeExactCustomerPhone(bill.customerPhone ?? ""))
+          if (op.customer && !matchesName && !matchesPhone)
+            throw Error("That invoice does not belong to the specified customer.")
+          const key = customerKey(bill.customerName, bill.customerPhone)
+          state = collect(s, key, receipt, bill.id, "voice", now)
+          const due = invoiceDues(state.invoices, state.payments).get(bill.id) ?? 0
+          results.push(bill.customerName + " · " + bill.number + " · received " +
+            formatINR(receipt[0].amountPaise) + " · invoice balance " + formatINR(due))
+          break
+        }
+        const target = op.customer
+        if (!target) throw Error("Specify a customer or exact invoice before recording payment.")
+        const phoneLike = /^[+0-9०-९ ().-]+$/.test(target) && /[0-9०-९]/.test(target)
+        const c = phoneLike
+          ? (() => {
+              const match = resolveCustomer(s, target)
+              if (!match.ok) throw Error(match.message)
+              return match.value
+            })()
+          : one(matchCustomer(buildCustomerProfiles(s.invoices, s.payments, s.orders, s.customers), target, true), target)
+        state = collect(s, c.key, receipt, undefined, "voice", now)
+        results.push(c.name + " · " + formatINR(receipt[0].amountPaise) +
+          " · balance " + formatINR(c.outstandingPaise - receipt[0].amountPaise))
         break
       }
       case "return_item": {

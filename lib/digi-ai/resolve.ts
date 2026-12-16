@@ -3,7 +3,6 @@ import {
   customerKey,
   findCustomerBalances,
   normalizeCustomerName,
-  normalizeCustomerPhone,
   type CustomerBalance,
 } from "@/lib/digivoice/billing"
 import type { AppState, Invoice, Order, Product } from "@/lib/digivoice/types"
@@ -243,21 +242,71 @@ export function searchCustomers(state: AppState, query: string): CustomerMatch[]
   )
 }
 
+// Payment targets use the complete Indian phone number, not the suffixes
+// intentionally accepted by read-only customer search.
+export function normalizeExactCustomerPhone(value: string): string | undefined {
+  const input = value.trim().replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966))
+  if (!/^\+?[0-9 ().-]+$/.test(input)) return undefined
+  const digits = input.replace(/\D/g, "")
+  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2)
+  if (!input.startsWith("+") && digits.length === 10) return digits
+  return undefined
+}
+
+function matchesCustomerName(customer: CustomerMatch, query: string) {
+  const normalized = normalizeCustomerName(query)
+  return Boolean(normalized && ` ${normalizeCustomerName(customer.name)} `.includes(` ${normalized} `))
+}
+
 export function resolveCustomer(
   state: AppState,
   query: string,
   phone?: string
 ): Resolution<CustomerMatch> {
-  const customers = searchCustomers(state, phone || query)
-  const exactPhone = phone ? normalizeCustomerPhone(phone) : ""
-  const narrowed = exactPhone
-    ? customers.filter(
-        (customer) =>
-          normalizeCustomerPhone(customer.phone) === exactPhone ||
-          normalizeCustomerPhone(customer.phone).endsWith(exactPhone)
-      )
-    : customers
-  const matches = narrowed.length ? narrowed : customers
+  const nameOrPhone = query.trim()
+  const queryIsPhone = /^[+0-9०-९ ().-]+$/.test(nameOrPhone) && /[0-9०-९]/.test(nameOrPhone)
+  const requestedPhone = phone ?? (queryIsPhone ? nameOrPhone : undefined)
+  const customers = allCustomers(state)
+  let matches: CustomerMatch[]
+  if (requestedPhone !== undefined) {
+    const completePhone = normalizeExactCustomerPhone(requestedPhone)
+    if (!completePhone) {
+      return {
+        ok: false,
+        code: "not_found",
+        message: "Use the customer's full 10-digit phone number, with or without +91.",
+      }
+    }
+    matches = customers.filter((customer) =>
+      normalizeExactCustomerPhone(customer.phone ?? "") === completePhone &&
+      (!nameOrPhone ||
+        (queryIsPhone
+          ? normalizeExactCustomerPhone(nameOrPhone) === completePhone
+          : matchesCustomerName(customer, nameOrPhone)))
+    )
+    if (!matches.length) {
+      return {
+        ok: false,
+        code: "not_found",
+        message: "No billed customer matches the supplied phone and customer details.",
+      }
+    }
+    // Older ledger rows use the last ten digits as their account key.
+    // Refuse a write if that key also includes a differently formatted identity
+    // that the exact phone selector could not safely select.
+    if (state.invoices.some((invoice) =>
+      customerKey(invoice.customerName, invoice.customerPhone) === `phone:${completePhone}` &&
+      normalizeExactCustomerPhone(invoice.customerPhone ?? "") !== completePhone
+    )) {
+      return {
+        ok: false,
+        code: "ambiguous",
+        message: "Existing bills have conflicting phone details. Check the customer in Billing before recording this payment.",
+      }
+    }
+  } else {
+    matches = customers.filter((customer) => matchesCustomerName(customer, nameOrPhone))
+  }
   if (matches.length === 1) return { ok: true, value: matches[0] }
   if (matches.length === 0) {
     return {
