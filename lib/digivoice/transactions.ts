@@ -440,7 +440,8 @@ export function returnLines(
   invoiceId: string,
   itemIds: string[],
   reason: string,
-  method: PaymentMethod
+  method: PaymentMethod,
+  options?: { at: string; via: Payment["createdVia"] }
 ) {
   const bill = state.invoices.find((i) => i.id === invoiceId)
   if (!bill || !reason.trim() || !PAYMENT_METHODS.includes(method))
@@ -448,7 +449,7 @@ export function returnLines(
   const items = netInvoice(bill).items.filter((i) => itemIds.includes(i.id))
   if (!items.length || items.length !== itemIds.length)
     throw Error("Select unreturned items.")
-  const at = new Date().toISOString()
+  const at = options?.at ?? new Date().toISOString()
   const amountPaise = computeBill(items, bill.taxPercent).totalPaise
   const refundPaise = Math.max(
     0,
@@ -458,7 +459,7 @@ export function returnLines(
   if (
     refundPaise &&
     method === "cash" &&
-    state.closings?.some((c) => c.date === today())
+    state.closings?.some((c) => c.date === dateKeyInIst(at))
   )
     throw Error("Today's cash drawer is closed.")
   const credit = { id: id(), at, itemIds, amountPaise, refundPaise, reason }
@@ -496,7 +497,7 @@ export function returnLines(
     amountPaise: -refundPaise,
     method,
     createdAt: at,
-    createdVia: "manual",
+    createdVia: options?.via ?? "manual",
   }
   return {
     ...state,

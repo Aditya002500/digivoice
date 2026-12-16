@@ -1,4 +1,5 @@
 "use client"
+import { parseVoiceReturn } from "@/lib/digi-ai/voice-return"
 import { parseCsvReport } from "@/lib/digi-ai/csv-reports"
 import { useTheme } from "next-themes"
 import { wasteStock, batchChange } from "@/lib/digivoice/transactions"
@@ -1105,9 +1106,10 @@ export function DigiAiPanel({
         { id: localId("ask"), role: "user", text: display, via },
       ])
       setBusy(true)
-      if (livePlanner.proposal?.csv || parseCsvReport(text)) {
+      const returnRequest = parseVoiceReturn(text)
+      if (livePlanner.proposal?.csv || livePlanner.proposal?.returnReview || returnRequest || parseCsvReport(text)) {
         if (!livePlanner.proposal && currentButlerContext(butler.current, Date.now()).pending) {
-          const message = "Answer the previous question before requesting a CSV."
+          const message = returnRequest ? "Answer the previous question before requesting a return." : "Answer the previous question before requesting a CSV."
           addAssistant(message, "info")
           void speakText(message, true)
         } else {
@@ -2099,7 +2101,7 @@ export function DigiAiPanel({
             {planner.working && <p role="status" className="text-xs">Checking shop actions…</p>}
             {planner.proposal && (
               <section className="shrink-0 rounded-xl border bg-card p-3 text-xs" aria-label="Voice action review">
-                <strong>{planner.proposal.csv ? "Review CSV download" : "Review changes"}</strong>
+                <strong>{planner.proposal.csv ? "Review CSV download" : planner.proposal.returnReview ? "Review return record" : "Review changes"}</strong>
                 {!planner.proposal.csv && <ol className="my-2 max-h-32 list-decimal overflow-auto pl-4">
                   {planner.proposal.steps.map(({tool,...fields},index)=>(
                     <li key={index} className="mb-1 break-words">
@@ -2108,6 +2110,12 @@ export function DigiAiPanel({
                   ))}
                 </ol>}
                 <p className="mb-2 max-h-24 overflow-auto whitespace-pre-line">{planner.proposal.preview.results.join("\n")}</p>
+                {planner.proposal.returnReview?.refund && (
+                  <label className="mb-2 flex items-center gap-2">
+                    <input type="checkbox" checked={planner.refundAcknowledged} onChange={event => planner.acknowledgeRefund(event.target.checked)} />
+                    I already issued this refund outside DigiVoice
+                  </label>
+                )}
                 <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground" onClick={()=>void planner.respond(true)}>Confirm plan</button>
                 <button type="button" className="ml-2 p-2" onClick={()=>void planner.respond(false)}>Cancel plan</button>
               </section>

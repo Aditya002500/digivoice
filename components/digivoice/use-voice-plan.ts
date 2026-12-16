@@ -19,6 +19,7 @@ import { planSchema, readOnly, type Operation } from "@/lib/digi-ai/voice-tools"
 import { preparePlan } from "@/lib/digi-ai/voice-executor"
 import { parseCsvReport, prepareCsvReport } from "@/lib/digi-ai/csv-reports"
 import { dateKeyInIst } from "@/lib/digi-ai/periods"
+import { hasSavedVoiceReturn, parseVoiceReturn, prepareWholeLineReturn, type VoiceReturnReview } from "@/lib/digi-ai/voice-return"
 import { voiceRecords } from "@/lib/digi-ai/voice-retrieval"
 import type { AppState, ParsedCommand } from "@/lib/digivoice/types"
 
@@ -33,6 +34,7 @@ type Proposal = {
   revision: number
   owner: string
   csv?: ReturnType<typeof prepareCsvReport>
+  returnReview?: VoiceReturnReview
 }
 
 /** Per shop/profile, per browser. No microphone or cloud activity is triggered by reading preferences. */
@@ -152,7 +154,8 @@ export function useVoicePlan(
   const [working, setWorking] = React.useState(false)
   const [enabled, setEnabled] = React.useState<boolean>()
   const lock = React.useRef(false)
-  const consumedCsv = React.useRef(new WeakSet<Proposal>())
+  const consumed = React.useRef(new WeakSet<Proposal>())
+  const [refundAcknowledgedFor, setRefundAcknowledgedFor] = React.useState<string | null>(null)
   const replyLocal = React.useCallback((message: string, tone: "success" | "info" | "error") => {
     (latest.current.options?.replyLocal ?? reply)(message, tone)
   }, [reply])
@@ -184,6 +187,7 @@ export function useVoicePlan(
     request.current?.abort()
     memory.current = null
     setProposal(null)
+    setRefundAcknowledgedFor(null)
   }, [])
 
   const execute = React.useCallback(
@@ -205,6 +209,9 @@ export function useVoicePlan(
         downloadFile(new Blob([plan.csv.body], { type: "text/csv;charset=utf-8" }), plan.csv.filename)
         replyLocal("CSV download requested: " + plan.csv.filename + ".", "success")
         return
+      }
+      if (plan.returnReview && plan.returnReview.istDay !== dateKeyInIst(new Date())) {
+        throw Error("The India-time return date changed. Review the return again.")
       }
       const { state, results, effects } = plan.preview
       for (const op of effects) {
@@ -260,6 +267,10 @@ export function useVoicePlan(
             "The change is visible locally but saving is unverified. Check storage before retrying."
           )
         const saved = live.getWorkspaceSnapshot()
+        if (plan.returnReview &&
+            (latest.current.shop.historyKey !== plan.owner || !hasSavedVoiceReturn(saved, plan.returnReview))) {
+          throw Error("Could not verify that the return was saved. Check the exact invoice before retrying.")
+        }
         const changedShopFields = plan.steps.flatMap((step) =>
           step.tool === "shop_settings"
             ? (Object.keys(step).filter(
@@ -409,16 +420,22 @@ export function useVoicePlan(
           )
         }
       }
-      reply(messages.join("\n"), "success")
+      if (plan.returnReview) replyLocal(plan.returnReview.result, "success")
+      else reply(messages.join("\n"), "success")
     },
     [reply, replyLocal, setTheme]
   )
 
   const respond = React.useCallback(
     async (approve: boolean) => {
-      if (!proposal || lock.current || consumedCsv.current.has(proposal)) return
-      if (proposal.csv) consumedCsv.current.add(proposal)
-      const replyReview = proposal.csv ? replyLocal : reply
+      if (!proposal || lock.current || consumed.current.has(proposal)) return
+      const replyReview = proposal.csv || proposal.returnReview ? replyLocal : reply
+      if (approve && proposal.returnReview?.refund && refundAcknowledgedFor !== proposal.id) {
+        replyLocal("Before confirming, acknowledge that you already issued this refund outside DigiVoice. No money was sent or recorded.", "info")
+        return
+      }
+      if (proposal.csv || proposal.returnReview) consumed.current.add(proposal)
+      setRefundAcknowledgedFor(null)
       lock.current = true
       setProposal(null)
       setWorking(true)
@@ -438,7 +455,7 @@ export function useVoicePlan(
         setWorking(false)
       }
     },
-    [execute, proposal, reply, replyLocal]
+    [execute, proposal, refundAcknowledgedFor, reply, replyLocal]
   )
 
   const route = React.useCallback(
@@ -447,7 +464,7 @@ export function useVoicePlan(
       if (proposal) {
         const choice = confirmationWord(text)
         if (choice === undefined)
-          (proposal.csv ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
+          (proposal.csv || proposal.returnReview ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
         else await respond(choice)
         return true
       }
@@ -460,6 +477,41 @@ export function useVoicePlan(
         previous.expires > Date.now()
           ? previous
           : null
+      const exactReturn = parseVoiceReturn(text)
+      if (exactReturn) {
+        if ("message" in exactReturn) { replyLocal(exactReturn.message, "info"); return true }
+        if (context?.waiting) {
+          replyLocal("Answer the previous question before requesting a return.", "info")
+          return true
+        }
+        lock.current = true
+        setWorking(true)
+        const ctrl = new AbortController()
+        request.current = ctrl
+        try {
+          if (!(await shop.waitForWorkspaceSave())) throw Error("Wait for the current shop changes to save.")
+          ctrl.signal.throwIfAborted()
+          if (latest.current.shop.historyKey !== shop.historyKey || shop.getWorkspaceSnapshot() !== snapshot) {
+            throw Error("Shop records changed. Repeat the request.")
+          }
+          const now = Date.now()
+          const result = prepareWholeLineReturn(snapshot, exactReturn, now)
+          setRefundAcknowledgedFor(null)
+          setProposal({
+            id: crypto.randomUUID(), source: text, original, steps: [exactReturn], before: snapshot,
+            owner: shop.historyKey, revision: shop.getWorkspaceRevision(), expires: now + 90000,
+            returnReview: result.review,
+            preview: { state: result.state, effects: [], results: [result.review.summary] },
+          })
+          replyLocal("Review the exact invoice line and refund record before confirming.", "info")
+        } catch (error) {
+          if (!ctrl.signal.aborted) replyLocal(error instanceof Error ? error.message : "Could not prepare that return.", "error")
+        } finally {
+          lock.current = false
+          setWorking(false)
+        }
+        return true
+      }
       const report = parseCsvReport(text)
       if (report) {
         if ("message" in report) replyLocal(report.message, "info")
@@ -531,6 +583,9 @@ export function useVoicePlan(
                 : "Planner access unavailable. Check your sign-in and provider settings."
             )
           steps = planSchema.parse(data.plan)
+          if (steps.some(step => step.tool === "return_item")) {
+            throw Error("Give the full invoice number, whole line name, method and reason in a standalone return request. No return was made.")
+          }
           if (
             steps.some(
               (step) =>
@@ -605,5 +660,9 @@ export function useVoicePlan(
     },
     [enabled, execute, proposal, reply, replyLocal, respond, shop]
   )
-  return { route, working, proposal, respond, reset, enabled }
+  return {
+    route, working, proposal, respond, reset, enabled,
+    refundAcknowledged: Boolean(proposal?.id && refundAcknowledgedFor === proposal.id),
+    acknowledgeRefund: (accepted: boolean) => setRefundAcknowledgedFor(accepted && proposal?.returnReview?.refund ? proposal.id : null),
+  }
 }
