@@ -71,6 +71,7 @@ import {
 } from "@/lib/digi-ai/tool-schemas"
 import { planButlerTurn, type ButlerTurn } from "@/lib/digi-ai/butler-turn"
 import { currentButlerContext, type ButlerContext } from "@/lib/digi-ai/butler-context"
+import { parseCustomerNavigation, type CustomerSelector } from "@/lib/digi-ai/customer-navigation"
 import { parseInvoiceNavigation } from "@/lib/digi-ai/invoice-navigation"
 import { readStandaloneInvoiceStatus } from "@/lib/digi-ai/invoice-status"
 import { resolveExactCustomerReport } from "@/lib/digi-ai/browser-reads"
@@ -239,7 +240,7 @@ const FEMALE_VOICE_HINTS = [
  * voices win over legacy ones, and female voices are only used as a last
  * resort when no male voice exists.
  */
-function pickBrowserVoice(hindi: boolean) {
+function pickBrowserVoice(hindi: boolean, localOnly = false) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     return null
   }
@@ -247,6 +248,7 @@ function pickBrowserVoice(hindi: boolean) {
   if (!voices.length) return null
   let best: { voice: SpeechSynthesisVoice; score: number } | null = null
   for (const voice of voices) {
+    if (localOnly && !voice.localService) continue
     const lang = (voice.lang ?? "").toLowerCase().replace(/_/g, "-")
     if (hindi ? !lang.startsWith("hi") : !lang.startsWith("en")) continue
     const name = (voice.name ?? "").toLowerCase()
@@ -271,9 +273,11 @@ function pickBrowserVoice(hindi: boolean) {
 export function DigiAiPanel({
   onClose,
   onOpenInvoice,
+  onOpenCustomer,
 }: {
   onClose: () => void
   onOpenInvoice: (number: string) => Promise<string>
+  onOpenCustomer: (selector: CustomerSelector) => Promise<string>
 }) {
   const {
     state,
@@ -474,7 +478,7 @@ export function DigiAiPanel({
   }, [])
 
   const speakText = React.useCallback(
-    async (text: string) => {
+    async (text: string, localOnly = false) => {
       const clean = speechText(text)
       const preferences = readVoicePreferences()
       if (!preferences.spoken || !clean) return
@@ -493,7 +497,7 @@ export function DigiAiPanel({
       }
       // Prefer the local engine on the owner's PC, then the free online voice,
       // then the browser's own speech synthesis.
-      if (engine?.ok && engine.piper?.available) {
+      if (!localOnly && engine?.ok && engine.piper?.available) {
         try {
           // Let the local engine choose Hindi or English from the text itself.
           const result = await speak(clean, language)
@@ -504,7 +508,7 @@ export function DigiAiPanel({
           // Fall through to the online voice.
         }
       }
-      if (onlineVoice?.tts !== false) {
+      if (!localOnly && onlineVoice?.tts !== false) {
         try {
           const result = await speakOnline(clean, language)
           if (!stillCurrent()) return
@@ -519,13 +523,14 @@ export function DigiAiPanel({
           window.speechSynthesis.cancel()
           const hindi = language === "hi" || (language === "auto" && speaksHindi(clean))
           const utterance = new SpeechSynthesisUtterance(clean)
-          let voice = pickBrowserVoice(hindi)
+          let voice = pickBrowserVoice(hindi, localOnly)
           // Many Windows PCs have no Hindi voice installed. For Latin-script
           // Hinglish, a male English voice sounds far better than the default
           // female voice; Devanagari still needs a real Hindi voice.
           if (!voice && language === "auto" && hindi && !isDevanagari(clean)) {
-            voice = pickBrowserVoice(false)
+            voice = pickBrowserVoice(false, localOnly)
           }
+          if (localOnly && !voice) return
           utterance.lang = voice?.lang || (hindi ? "hi-IN" : "en-GB")
           if (voice) utterance.voice = voice
           // A measured pace sounds like a butler rather than a fast robot.
@@ -1116,6 +1121,27 @@ export function DigiAiPanel({
         }
         return
       }
+      const customerNavigation = livePlanner.proposal ? null : parseCustomerNavigation(text)
+      if (customerNavigation) {
+        // Customer names remain in this workspace; never use remote TTS here.
+        const replyLocal = (message: string, tone: ChatEntry["tone"]) => {
+          addAssistant(message, tone)
+          void speakText(message, true)
+        }
+        try {
+          if (currentButlerContext(butler.current, Date.now()).pending) {
+            replyLocal("Answer the previous question before opening a customer profile.", "info")
+          } else {
+            const name = await onOpenCustomer(customerNavigation)
+            replyLocal("Opened customer " + name + ".", "info")
+          }
+        } catch (error) {
+          replyLocal(error instanceof Error ? error.message : "Could not open that customer profile.", "error")
+        } finally {
+          setBusy(false)
+        }
+        return
+      }
       const invoiceStatus = livePlanner.proposal
         ? undefined
         : readStandaloneInvoiceStatus(text, stateRef.current)
@@ -1373,6 +1399,7 @@ export function DigiAiPanel({
       commandsMode,
       handleResponse,
       onOpenInvoice,
+      onOpenCustomer,
       rag,
       replyButler,
       requestConfirmation,

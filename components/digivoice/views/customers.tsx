@@ -24,6 +24,7 @@ import {
   type CustomerPurchase,
 } from "@/lib/digivoice/customer-360"
 import { downloadFile } from "@/lib/digivoice/invoice-file"
+import { focusedCustomer, type CustomerFocus } from "@/lib/digi-ai/customer-navigation"
 import { useDigiVoice } from "@/lib/digivoice/store"
 import { cn } from "@/lib/utils"
 
@@ -88,11 +89,19 @@ function sortProfiles(profiles: CustomerProfile[], sort: SortKey) {
   })
 }
 
-export default function CustomersView() {
-  const { customers, repeatOrder, notify } = useDigiVoice()
-  const [query, setQuery] = React.useState("")
+export default function CustomersView({
+  focus, onDetail, onManualSelection,
+}: {
+  focus: CustomerFocus | null
+  onDetail: (focus: CustomerFocus, key?: string) => void
+  onManualSelection: () => void
+}) {
+  const { state, historyKey, getWorkspaceOwner, customers, repeatOrder, notify } = useDigiVoice()
+  const [manualQuery, setQuery] = React.useState("")
   const [sort, setSort] = React.useState<SortKey>("outstanding")
-  const [filter, setFilter] = React.useState<FilterKey>("all")
+  const [manualFilter, setFilter] = React.useState<FilterKey>("all")
+  const query = focus ? "" : manualQuery
+  const filter = focus ? "all" : manualFilter
   const [selectedKey, setSelectedKey] = React.useState<string | undefined>()
 
   const filtered = React.useMemo(() => {
@@ -103,8 +112,13 @@ export default function CustomersView() {
     return sortProfiles(rows, sort)
   }, [customers, filter, query, sort])
 
-  const selected =
-    filtered.find((row) => row.key === selectedKey) ?? filtered[0]
+  const selected = focus
+    ? focusedCustomer(state, customers, focus, historyKey, getWorkspaceOwner())
+    : filtered.find((row) => row.key === selectedKey) ?? filtered[0]
+  const detailRef = React.useRef<HTMLElement>(null)
+  React.useLayoutEffect(() => {
+    if (focus) onDetail(focus, detailRef.current?.dataset.customerKey)
+  }, [focus, onDetail, selected?.key])
 
   const totals = React.useMemo(
     () => ({
@@ -175,7 +189,10 @@ export default function CustomersView() {
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 className={cn(inputClass, "pl-9")}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => {
+                  if (focus) { setFilter("all"); onManualSelection() }
+                  setQuery(event.target.value)
+                }}
                 placeholder="Search name, phone or email"
                 value={query}
               />
@@ -184,7 +201,10 @@ export default function CustomersView() {
               <span className="sr-only">Filter customers</span>
               <select
                 className={cn(inputClass, "appearance-none pr-8")}
-                onChange={(event) => setFilter(event.target.value as FilterKey)}
+                onChange={(event) => {
+                  if (focus) { setQuery(""); onManualSelection() }
+                  setFilter(event.target.value as FilterKey)
+                }}
                 value={filter}
               >
                 {FILTERS.map((option) => (
@@ -230,7 +250,15 @@ export default function CustomersView() {
                         : "border-border/60 bg-card/40 hover:border-border hover:bg-card/80"
                     )}
                     key={profile.key}
-                    onClick={() => setSelectedKey(profile.key)}
+                    aria-current={active ? "true" : undefined}
+                    onClick={() => {
+                      if (focus) {
+                        setQuery("")
+                        setFilter("all")
+                        onManualSelection()
+                      }
+                      setSelectedKey(profile.key)
+                    }}
                     type="button"
                   >
                     <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 font-semibold text-primary-text text-xs uppercase">
@@ -260,19 +288,22 @@ export default function CustomersView() {
         </Panel>
 
         {selected ? (
-          <CustomerDetail
-            key={selected.key}
-            onExport={() => exportOne(selected)}
-            onRepeat={() => repeatLast(selected)}
-            profile={selected}
-          />
+          <section aria-label="Customer detail" data-customer-key={selected.key} ref={detailRef}>
+            <CustomerDetail
+              key={selected.key}
+              onExport={() => exportOne(selected)}
+              onRepeat={() => repeatLast(selected)}
+              profile={selected}
+            />
+          </section>
         ) : (
           <Panel className="grid min-h-[420px] place-items-center p-6 text-center">
             <div>
               <Users className="mx-auto size-8 text-muted-foreground" />
-              <p className="mt-2 font-display text-lg">No customer selected</p>
+              <p className="mt-2 font-display text-lg">{focus ? "Requested customer unavailable" : "No customer selected"}</p>
               <p className="mt-1 text-muted-foreground text-sm">
-                Add a cart or invoice and the customer profile will appear here.
+                {focus ? "Choose a customer from the register or repeat the command."
+                  : "Add a cart or invoice and the customer profile will appear here."}
               </p>
             </div>
           </Panel>
