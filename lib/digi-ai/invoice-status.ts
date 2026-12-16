@@ -1,4 +1,5 @@
 import {
+  liveAdvanceApplications,
   customerKey,
   formatINR,
   invoiceDues,
@@ -102,11 +103,11 @@ function readInvoiceStatusByNumber(target: string, state: AppState): InvoiceStat
   let balance: number | undefined
   try {
     net = netInvoice(invoice)
-    balance = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(invoice.id)
+    balance = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state)).get(invoice.id)
   } catch {
     return unavailable
   }
-  const applied = invoiceAdvanceTotals(state.customerAdvanceApplications).get(invoice.id) ?? 0
+  const applied = invoiceAdvanceTotals(liveAdvanceApplications(state)).get(invoice.id) ?? 0
   const received = balance === undefined ? NaN : net.totalPaise - balance - applied
   const credit = invoice.totalPaise - net.totalPaise
   if (

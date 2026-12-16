@@ -1,10 +1,11 @@
-import { advanceLegacyCustomerKeys, appendAdvanceApplication, appendCustomerAdvance, isAdvanceApplication, isCustomerAdvance } from "../digi-ai/customer-advance"
+import { appendAdvanceReversal, isAdvanceReversal, advanceLegacyCustomerKeys, appendAdvanceApplication, appendCustomerAdvance, isAdvanceApplication, isCustomerAdvance } from "../digi-ai/customer-advance"
 import { dateKeyInIst } from "../digi-ai/periods"
 import { isDeepStrictEqual as equal } from "node:util"
 import {
   creditAdjustments,
   customerKey,
   invoiceDues,
+  liveAdvanceApplications,
   netInvoice,
   UNIT_META,
 } from "../digivoice/billing"
@@ -107,6 +108,29 @@ function validateAdvanceWrite(next: AppState, prior?: AppState) {
   return true
 }
 
+/** A reversal changes exactly one verified application without changing its original row. */
+function validateReversalWrite(next: AppState, prior?: AppState) {
+  const fail = (): never => { throw Error("Inconsistent advance reversal ledger") }
+  if (next.customerAdvanceReversals !== undefined && !Array.isArray(next.customerAdvanceReversals)) return fail()
+  const entries = next.customerAdvanceReversals ?? []
+  const previous = prior?.customerAdvanceReversals ?? []
+  if (!equal(entries.slice(0, previous.length), previous)) return fail()
+  if (!entries.length) return false
+  const applications = new Set((next.customerAdvanceApplications ?? []).map(row => row.id))
+  const ids = new Set([...applications, ...next.payments.map(row => row.id), ...(next.customerAdvances ?? []).map(row => row.id)])
+  const targets = new Set<string>()
+  for (const row of entries) {
+    if (!isAdvanceReversal(row) || ids.has(row.id) || targets.has(row.applicationId) || !applications.has(row.applicationId)) return fail()
+    ids.add(row.id)
+    targets.add(row.applicationId)
+  }
+  if (entries.length === previous.length) return false
+  if (!prior || entries.length !== previous.length + 1) return fail()
+  const expected = appendAdvanceReversal(prior, entries[previous.length])
+  if (!equal(committedRetailSnapshot(next), committedRetailSnapshot(expected))) return fail()
+  return true
+}
+
 /** Internal allocations are append-only and cannot create or stand in for a receipt. */
 function validateApplicationWrite(next: AppState, prior?: AppState) {
   const fail = (): never => { throw Error("Inconsistent advance application ledger") }
@@ -120,7 +144,9 @@ function validateApplicationWrite(next: AppState, prior?: AppState) {
     ...(next.customerAdvances ?? []).map(row => row.id),
   ])
   if (entries.some(row => !isAdvanceApplication(row))) return fail()
-  const dues = invoiceDues(next.invoices, next.payments, entries)
+  const live = liveAdvanceApplications(next) ?? []
+  const liveIds = new Set(live.map(row => row.id))
+  const dues = invoiceDues(next.invoices, next.payments, live)
   const byInvoice = new Map(next.invoices.map(row => [row.id, row]))
   const priorInvoices = new Map(prior?.invoices.map(row => [row.id, row]))
   const existingPayments = new Set(prior?.payments.map(row => row.id))
@@ -130,7 +156,7 @@ function validateApplicationWrite(next: AppState, prior?: AppState) {
   for (const row of entries) {
     if (ids.has(row.id)) return fail()
     ids.add(row.id)
-    if (checked.has(row.invoiceId)) continue
+    if (!liveIds.has(row.id) || checked.has(row.invoiceId)) continue
     checked.add(row.invoiceId)
     const invoice = byInvoice.get(row.invoiceId)
     const old = priorInvoices.get(row.invoiceId)
@@ -160,7 +186,7 @@ export function validateRetail(next: AppState, prior?: AppState) {
     const invoice = next.invoices.find(row => row.id === order.invoiceId && row.orderId === order.id)
     check(order.status === "FINALIZED" && invoice && equal(jsonValue(netInvoice(invoice).items), jsonValue(order.items)))
   }
-  if (validateApplicationWrite(next, prior) || validateAdvanceWrite(next, prior) || validateQuantityWrite(next, prior)) return
+  if (validateReversalWrite(next, prior) || validateApplicationWrite(next, prior) || validateAdvanceWrite(next, prior) || validateQuantityWrite(next, prior)) return
   const changes = next.stockChanges ?? []
   const previous = prior?.stockChanges ?? []
   check(equal(changes.slice(0, previous.length), previous))
@@ -170,8 +196,8 @@ export function validateRetail(next: AppState, prior?: AppState) {
   const oldPayments = new Map(prior?.payments.map((p) => [p.id, p]))
   const payments = new Map(next.payments.map((p) => [p.id, p]))
   for (const [id, p] of oldPayments) check(equal(payments.get(id), p))
-  const dues = invoiceDues(next.invoices, next.payments, next.customerAdvanceApplications)
-  const before = invoiceDues(prior?.invoices ?? [], prior?.payments ?? [], prior?.customerAdvanceApplications)
+  const dues = invoiceDues(next.invoices, next.payments, liveAdvanceApplications(next))
+  const before = invoiceDues(prior?.invoices ?? [], prior?.payments ?? [], prior && liveAdvanceApplications(prior))
   const refs = new Map<string, string>()
   for (const p of next.payments) {
     if (p.reference) {

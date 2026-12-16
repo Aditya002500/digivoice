@@ -1,6 +1,6 @@
 import { intelligence } from "../digivoice/intelligence"
 import { lowStock, available, stockValue } from "@/lib/digivoice/transactions"
-import { invoiceDues, netInvoice } from "../digivoice/billing"
+import { liveAdvanceApplications,  invoiceDues, netInvoice } from "../digivoice/billing"
 import {
   billedLine,
   customerKey,
@@ -69,7 +69,7 @@ export function shopReports(
       state.invoices,
       state.payments,
       state.orders,
-      state.customers, state.customerAdvanceApplications
+      state.customers, liveAdvanceApplications(state)
     )
   const rank = (entries: string[], labels: Localized) => ({
     text: labels.map(
@@ -213,7 +213,7 @@ export function shopReports(
       )
     }
     case "dailyCredit": {
-      const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
+      const dues = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state))
       const amount = money(
         sum(invoicesToday, (i) => Math.max(0, dues.get(i.id)!))
       )

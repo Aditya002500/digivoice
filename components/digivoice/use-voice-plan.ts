@@ -20,7 +20,7 @@ import { preparePlan } from "@/lib/digi-ai/voice-executor"
 import { parseCsvReport, prepareCsvReport } from "@/lib/digi-ai/csv-reports"
 import { dateKeyInIst } from "@/lib/digi-ai/periods"
 import { hasSavedVoiceReturn, parseVoiceReturn, prepareVoiceReturn, type VoiceReturnReview } from "@/lib/digi-ai/voice-return"
-import { appendAdvanceApplication, appendCustomerAdvance, isAdvanceApplication, isCustomerAdvance, parseAdvanceApplication, parseCustomerAdvance, prepareAdvanceApplication, prepareCustomerAdvance, type AdvanceApplicationReview, type CustomerAdvanceReview } from "@/lib/digi-ai/customer-advance"
+import { appendAdvanceReversal, isAdvanceReversal, parseAdvanceReversal, prepareAdvanceReversal, type AdvanceReversalReview, appendAdvanceApplication, appendCustomerAdvance, isAdvanceApplication, isCustomerAdvance, parseAdvanceApplication, parseCustomerAdvance, prepareAdvanceApplication, prepareCustomerAdvance, type AdvanceApplicationReview, type CustomerAdvanceReview } from "@/lib/digi-ai/customer-advance"
 import { voiceRecords } from "@/lib/digi-ai/voice-retrieval"
 import type { AppState, ParsedCommand } from "@/lib/digivoice/types"
 
@@ -38,6 +38,7 @@ type Proposal = {
   returnReview?: VoiceReturnReview
   advanceReview?: CustomerAdvanceReview
   applicationReview?: AdvanceApplicationReview
+  reversalReview?: AdvanceReversalReview
 }
 
 /** Per shop/profile, per browser. No microphone or cloud activity is triggered by reading preferences. */
@@ -207,6 +208,24 @@ export function useVoicePlan(
         throw Error(
           "The shop changed or this request expired. Please repeat your request."
         )
+      if (plan.reversalReview) {
+        const { entry, istDay } = plan.reversalReview
+        if (istDay !== dateKeyInIst(new Date())) throw Error("The India-time date changed. Review the reversal again.")
+        const result = live.transact(current => {
+          if (current !== plan.before || live.getWorkspaceRevision() !== plan.revision)
+            throw Error("The shop changed. Review the reversal again.")
+          return appendAdvanceReversal(current, entry)
+        }, "")
+        if (!result.ok) throw Error(result.message)
+        if (!(await live.waitForWorkspaceSave()))
+          throw Error("Saving is unverified. Check the exact invoice before retrying.")
+        const stored = live.getWorkspaceSnapshot().customerAdvanceReversals?.find(row => row.id === entry.id)
+        if (latest.current.shop.historyKey !== plan.owner || !isAdvanceReversal(stored) ||
+            !Object.entries(entry).every(([key, value]) => stored[key as keyof typeof entry] === value))
+          throw Error("Could not verify the reversal. Check the exact invoice before retrying.")
+        replyLocal("Advance application reversed. The available advance and invoice due are restored. No money was moved.", "success")
+        return
+      }
       if (plan.applicationReview) {
         const { entry, istDay } = plan.applicationReview
         if (istDay !== dateKeyInIst(new Date())) throw Error("The India-time date changed. Review the application again.")
@@ -473,7 +492,7 @@ export function useVoicePlan(
   const respond = React.useCallback(
     async (approve: boolean) => {
       if (!proposal || lock.current || consumed.current.has(proposal)) return
-      const replyReview = proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview ? replyLocal : reply
+      const replyReview = proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview || proposal.reversalReview ? replyLocal : reply
       if (approve && proposal.advanceReview && advanceAcknowledgedFor !== proposal.id) {
         replyLocal("Confirm that you already received this payment outside DigiVoice before recording it.", "info")
         return
@@ -482,7 +501,7 @@ export function useVoicePlan(
         replyLocal("Before confirming, acknowledge that you already issued this refund outside DigiVoice. No money was sent or recorded.", "info")
         return
       }
-      if (proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview) consumed.current.add(proposal)
+      if (proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview || proposal.reversalReview) consumed.current.add(proposal)
       setAdvanceAcknowledgedFor(null)
       setRefundAcknowledgedFor(null)
       lock.current = true
@@ -513,7 +532,7 @@ export function useVoicePlan(
       if (proposal) {
         const choice = confirmationWord(text)
         if (choice === undefined)
-          (proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
+          (proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview || proposal.reversalReview ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
         else await respond(choice)
         return true
       }
@@ -526,6 +545,40 @@ export function useVoicePlan(
         previous.expires > Date.now()
           ? previous
           : null
+      const reversal = parseAdvanceReversal(text)
+      if (reversal) {
+        if ("message" in reversal) { replyLocal(reversal.message, "info"); return true }
+        if (context?.waiting) {
+          replyLocal("Answer the previous question before reversing an advance.", "info")
+          return true
+        }
+        lock.current = true
+        setWorking(true)
+        const ctrl = new AbortController()
+        request.current = ctrl
+        try {
+          if (!(await shop.waitForWorkspaceSave())) throw Error("Wait for the current shop changes to save.")
+          ctrl.signal.throwIfAborted()
+          if (latest.current.shop.historyKey !== shop.historyKey || shop.getWorkspaceSnapshot() !== snapshot)
+            throw Error("Shop records changed. Repeat the request.")
+          const now = Date.now()
+          const id = crypto.randomUUID()
+          const review = prepareAdvanceReversal(snapshot, reversal, id, now)
+          setProposal({
+            id, source: text, original, steps: [], before: snapshot,
+            owner: shop.historyKey, revision: shop.getWorkspaceRevision(), expires: now + 90000,
+            reversalReview: review,
+            preview: { state: snapshot, effects: [], results: [review.summary] },
+          })
+          replyLocal("Review the exact invoice and balances before reversing the advance.", "info")
+        } catch (error) {
+          if (!ctrl.signal.aborted) replyLocal(error instanceof Error ? error.message : "Could not prepare the reversal.", "error")
+        } finally {
+          lock.current = false
+          setWorking(false)
+        }
+        return true
+      }
       const application = parseAdvanceApplication(text)
       if (application) {
         if ("message" in application) { replyLocal(application.message, "info"); return true }

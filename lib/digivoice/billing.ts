@@ -1,5 +1,6 @@
 import {dateKeyInIst,periodBounds} from "../digi-ai/periods"
 import type {
+  AppState,
   CreditNote,
   CustomerAdvanceApplication,
   DailySalesPoint,
@@ -470,6 +471,13 @@ export function paymentOwnerResolver(invoices: Invoice[]) {
       ? undefined : byName.get(normalizeCustomerName(payment.customerName)))
     return { invoiceId: linked?.id, customer: owner ?? payment }
   }
+}
+
+export function liveAdvanceApplications(state: Pick<AppState, "customerAdvanceApplications" | "customerAdvanceReversals">) {
+  const applications = state.customerAdvanceApplications
+  if (!state.customerAdvanceReversals?.length || !applications) return applications
+  const reversed = new Set(state.customerAdvanceReversals.map(row => row.applicationId))
+  return applications.filter(row => !reversed.has(row.id))
 }
 
 export type InvoiceAdvance = Pick<CustomerAdvanceApplication, "invoiceId" | "amountPaise">

@@ -1,6 +1,7 @@
 import {lowStock,available} from "@/lib/digivoice/transactions"
 import type { AppState } from "@/lib/digivoice/types"
 import {
+  liveAdvanceApplications,
   customerBalances,
   dayKey,
   formatINR,
@@ -170,7 +171,7 @@ export function buildShopContext(state: AppState, shared: boolean) {
   const low = state.products
     .filter((product) => lowStock(product))
     .slice(0, 6)
-  const balances = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
+  const balances = customerBalances(state.invoices, state.payments, liveAdvanceApplications(state))
     .filter((balance) => balance.outstandingPaise > 0)
     .slice(0, 4)
   const orders = [...state.orders]

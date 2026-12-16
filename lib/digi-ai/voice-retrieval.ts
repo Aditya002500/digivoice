@@ -1,5 +1,5 @@
 import type { AppState } from "../digivoice/types"
-import { invoiceDues, formatINR } from "../digivoice/billing"
+import { liveAdvanceApplications,  invoiceDues, formatINR } from "../digivoice/billing"
 import { available } from "../digivoice/transactions"
 import { retrieveDocuments, type RagDocument } from "./rag"
 import { phoneticKey } from "./resolve"
@@ -57,7 +57,7 @@ export function voiceRecords(state: AppState, query: string) {
     if (!order.invoiceId && order.status !== "CANCELLED")
       add("order", order.customerName, summary(order))
   for (const c of state.customers ?? []) add("customer", c.name, c.name)
-  const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
+  const dues = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state))
   for (const i of state.invoices)
     add(
       "invoice",

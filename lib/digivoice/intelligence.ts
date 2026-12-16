@@ -1,6 +1,7 @@
 import { dateKeyInIst } from "../digi-ai/periods"
 import { available, today, type Tender } from "./transactions"
 import {
+  liveAdvanceApplications,
   formatINR,
   formatQty,
   invoiceDues,
@@ -189,7 +190,7 @@ export function intelligence(state: AppState, key = today()) {
         formatINR(average) +
         "."
     )
-  const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
+  const dues = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state))
   for (const i of state.invoices) {
     const due = dues.get(i.id)!
     const days = age(dateKeyInIst(i.createdAt), key)

@@ -240,9 +240,11 @@ export function ragStateFromSnapshot(value: unknown, includeSavedApplications = 
   })
   // Only trust allocations read from authenticated workspace storage.
   const applicationRows = includeSavedApplications ? value.customerAdvanceApplications : undefined
+  const reversed = new Set(includeSavedApplications && Array.isArray(value.customerAdvanceReversals)
+    ? value.customerAdvanceReversals.filter(isRecord).map(row => row.applicationId) : [])
   const customerAdvanceApplications = Array.isArray(applicationRows) ? applicationRows
     .filter((row): row is { invoiceId: string; amountPaise: number } =>
-      isRecord(row) && typeof row.invoiceId === "string" && typeof row.amountPaise === "number" &&
+      isRecord(row) && !reversed.has(row.id) && typeof row.invoiceId === "string" && typeof row.amountPaise === "number" &&
       Number.isSafeInteger(row.amountPaise) && row.amountPaise > 0)
     .map(({ invoiceId, amountPaise }) => ({ invoiceId, amountPaise })) : undefined
   return {

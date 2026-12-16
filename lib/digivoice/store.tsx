@@ -12,6 +12,7 @@ import { invoiceGmailUrl } from "./gmail"
 import { captureApproval, takeApproval, waitForApprovedSave, reconcileApprovedTenders, sameReviewedLedger, type StoreApproval } from "./store-confirmation"
 
 import {
+  liveAdvanceApplications,
 
   dailyLedger, billedLine, dayKey,
   categoryBreakdown,
@@ -2658,15 +2659,15 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
   )
 
   const customers = React.useMemo(
-    () => buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications),
-    [state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications]
+    () => buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, liveAdvanceApplications(state)),
+    [state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications, state.customerAdvanceReversals]
   )
 
   const registerCustomer = React.useCallback((name: string): ActionResult => {
     const current = stateRef.current
     name = name.trim()
     if (!name || name.length > 120) return { ok: false, message: "Enter a customer name." }
-    const existing = buildCustomerProfiles(current.invoices, current.payments, current.orders, current.customers, current.customerAdvanceApplications)
+    const existing = buildCustomerProfiles(current.invoices, current.payments, current.orders, current.customers, liveAdvanceApplications(current))
     if (existing.some(profile => profile.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
       return { ok: false, message: "That customer is already in the customer list." }
     }
@@ -2731,7 +2732,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       const profile = buildCustomerProfiles(
         current.invoices,
         current.payments,
-        current.orders, current.customers, current.customerAdvanceApplications
+        current.orders, current.customers, liveAdvanceApplications(current)
       ).find((entry) =>
         entry.purchases.some((purchase) => purchase.invoiceId === invoiceId)
       )

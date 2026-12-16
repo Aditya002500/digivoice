@@ -2,6 +2,7 @@ import type { Operation } from "./voice-tools"
 import { planSchema } from "./voice-tools"
 import type { AppState, Order, Product } from "../digivoice/types"
 import {
+  liveAdvanceApplications,
   areUnitsCompatible,
   convertQuantity,
   formatINR,
@@ -158,7 +159,7 @@ function report(s: AppState, op: Extract<Operation, { tool: "report" }>, now: nu
         s.invoices,
         s.payments,
         s.orders,
-        s.customers, s.customerAdvanceApplications
+        s.customers, liveAdvanceApplications(s)
       )
       if (op.topic === "dues") {
         const profiles = allProfiles.filter((c) => includes(c.name))
@@ -471,7 +472,7 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
             s.invoices,
             s.payments,
             s.orders,
-            s.customers, s.customerAdvanceApplications
+            s.customers, liveAdvanceApplications(s)
           ).some(
             (c) =>
               same(c.name, contact.name) ||
@@ -502,7 +503,7 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
           s.invoices,
           s.payments,
           s.orders,
-          s.customers, s.customerAdvanceApplications
+          s.customers, liveAdvanceApplications(s)
         )
         const profiles = matchCustomer(allProfiles, op.customer, false)
         const c = profiles.length ? one(profiles, op.customer) : undefined
@@ -689,7 +690,7 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
           throw Error(sale.error ?? "Checkout failed.")
         state = sale.state
         newBill = sale.invoice.number
-        const due = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(
+        const due = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state)).get(
           sale.invoice.id
         )!
         results.push(
@@ -712,7 +713,7 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
             throw Error("That invoice does not belong to the specified customer.")
           const key = customerKey(bill.customerName, bill.customerPhone)
           state = collect(s, key, receipt, bill.id, "voice", now)
-          const due = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(bill.id) ?? 0
+          const due = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state)).get(bill.id) ?? 0
           results.push(bill.customerName + " · " + bill.number + " · received " +
             formatINR(receipt[0].amountPaise) + " · invoice balance " + formatINR(due))
           break
@@ -726,7 +727,7 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
               if (!match.ok) throw Error(match.message)
               return match.value
             })()
-          : one(matchCustomer(buildCustomerProfiles(s.invoices, s.payments, s.orders, s.customers, s.customerAdvanceApplications), target, true), target)
+          : one(matchCustomer(buildCustomerProfiles(s.invoices, s.payments, s.orders, s.customers, liveAdvanceApplications(s)), target, true), target)
         state = collect(s, c.key, receipt, undefined, "voice", now)
         results.push(c.name + " · " + formatINR(receipt[0].amountPaise) +
           " · balance " + formatINR(c.outstandingPaise - receipt[0].amountPaise))

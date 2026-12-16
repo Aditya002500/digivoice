@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { appendAdvanceApplication, appendCustomerAdvance, prepareAdvanceApplication } from "../lib/digi-ai/customer-advance"
-import { invoiceDues } from "../lib/digivoice/billing"
+import { appendAdvanceReversal, prepareAdvanceReversal, appendAdvanceApplication, appendCustomerAdvance, prepareAdvanceApplication } from "../lib/digi-ai/customer-advance"
+import { invoiceDues, liveAdvanceApplications } from "../lib/digivoice/billing"
 import { createSeedState } from "../lib/digivoice/seed"
 import { createInvoiceFor } from "../lib/digivoice/transactions"
 import { RETAIL_LEDGER_HEADER, RETAIL_LEDGER_VERSION, type AppState } from "../lib/digivoice/types"
@@ -64,3 +64,19 @@ assert.equal(persisted.revision, 4)
 assert.deepEqual(persisted.snapshot, JSON.parse(JSON.stringify(applied)))
 assert.equal(invoiceDues(persisted.snapshot!.invoices, persisted.snapshot!.payments, persisted.snapshot!.customerAdvanceApplications).get(invoice.id), invoice.totalPaise - 10025)
 console.log("PASS PostgreSQL and HTTP: exact saved application, one winner under competing revisions, tamper and old client refusal, unchanged payment receipts")
+
+
+await status(request(undefined, "4"), 200)
+const reversal = prepareAdvanceReversal(applied, { invoiceNumber: invoice.number }, randomUUID(), Date.now())
+const reversed = appendAdvanceReversal(applied, reversal.entry)
+const reverseWrite = { revision: 4, snapshot: reversed }
+await status(request(reverseWrite, "4"), 409)
+await status(request({ ...reverseWrite, snapshot: { ...reversed, customerAdvanceReversals: [{ ...reversal.entry, applicationId: randomUUID() }] } }), 422)
+assert.deepEqual((await Promise.all([request(reverseWrite), request(reverseWrite)])).map(result => result.status).sort(), [200, 409])
+await status(request(undefined, "4"), 409)
+await status(request({ revision: 5, snapshot: applied }), 422)
+const restored = await read()
+assert.equal(restored.revision, 5)
+assert.deepEqual(restored.snapshot, JSON.parse(JSON.stringify(reversed)))
+assert.equal(invoiceDues(reversed.invoices, reversed.payments, liveAdvanceApplications(reversed)).get(invoice.id), invoice.totalPaise)
+console.log("PASS persisted advance reversal, concurrent replay rejected, old clients protected, original application and payments unchanged")

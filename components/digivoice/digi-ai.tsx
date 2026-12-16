@@ -1,5 +1,5 @@
 "use client"
-import { parseAdvanceApplication, parseCustomerAdvance } from "@/lib/digi-ai/customer-advance"
+import { parseAdvanceReversal, parseAdvanceApplication, parseCustomerAdvance } from "@/lib/digi-ai/customer-advance"
 import { parseVoiceReturn } from "@/lib/digi-ai/voice-return"
 import { parseCsvReport } from "@/lib/digi-ai/csv-reports"
 import { useTheme } from "next-themes"
@@ -1108,8 +1108,8 @@ export function DigiAiPanel({
       ])
       setBusy(true)
       const returnRequest = parseVoiceReturn(text)
-      const advanceRequest = parseAdvanceApplication(text) || parseCustomerAdvance(text)
-      if (livePlanner.proposal?.applicationReview || livePlanner.proposal?.advanceReview || livePlanner.proposal?.csv ||
+      const advanceRequest = parseAdvanceReversal(text) || parseAdvanceApplication(text) || parseCustomerAdvance(text)
+      if (livePlanner.proposal?.reversalReview || livePlanner.proposal?.applicationReview || livePlanner.proposal?.advanceReview || livePlanner.proposal?.csv ||
           livePlanner.proposal?.returnReview || advanceRequest || returnRequest || parseCsvReport(text)) {
         if (!livePlanner.proposal && currentButlerContext(butler.current, Date.now()).pending) {
           const message = advanceRequest ? "Answer the previous question before requesting an advance." : returnRequest ? "Answer the previous question before requesting a return." : "Answer the previous question before requesting a CSV."
@@ -2104,7 +2104,7 @@ export function DigiAiPanel({
             {planner.working && <p role="status" className="text-xs">Checking shop actions…</p>}
             {planner.proposal && (
               <section className="shrink-0 rounded-xl border bg-card p-3 text-xs" aria-label="Voice action review">
-                <strong>{planner.proposal.applicationReview ? "Review advance application" : planner.proposal.advanceReview ? "Review customer advance" : planner.proposal.csv ? "Review CSV download" : planner.proposal.returnReview ? "Review return record" : "Review changes"}</strong>
+                <strong>{planner.proposal.reversalReview ? "Review advance reversal" : planner.proposal.applicationReview ? "Review advance application" : planner.proposal.advanceReview ? "Review customer advance" : planner.proposal.csv ? "Review CSV download" : planner.proposal.returnReview ? "Review return record" : "Review changes"}</strong>
                 {planner.proposal.steps.length > 0 && <ol className="my-2 max-h-32 list-decimal overflow-auto pl-4">
                   {planner.proposal.steps.map(({tool,...fields},index)=>(
                     <li key={index} className="mb-1 break-words">

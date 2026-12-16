@@ -1,5 +1,6 @@
 import {available} from "../digivoice/transactions"
 import {
+  liveAdvanceApplications,
   areUnitsCompatible,
   convertQuantity,
   customerKey,
@@ -351,7 +352,7 @@ export function planButlerTurn(
       state.invoices,
       state.payments,
       state.orders,
-      state.customers, state.customerAdvanceApplications
+      state.customers, liveAdvanceApplications(state)
     )
   const requestedCustomer = entities.customer ?? ""
   const opening =

@@ -31,6 +31,7 @@ import {
   inputClass,
 } from "@/components/digivoice/view-kit"
 import {
+  liveAdvanceApplications,
   clockTime,
   customerBalances,
   dateTime,
@@ -451,7 +452,7 @@ function PaymentsPanel() {
   const [amount, setAmount] = React.useState("")
   const [method, setMethod] = React.useState<PaymentMethod>("cash")
   const [note, setNote] = React.useState("")
-  const balances = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
+  const balances = customerBalances(state.invoices, state.payments, liveAdvanceApplications(state))
   const outstanding = balances.filter((entry) => entry.outstandingPaise > 0)
 
   return (

@@ -1,4 +1,5 @@
 "use client"
+import { liveAdvanceApplications } from "@/lib/digivoice/billing"
 
 import * as React from "react"
 import {
@@ -14,7 +15,7 @@ export function useCustomerFocus() {
   const pending = React.useRef<{ token: number; finish: (ok: boolean) => void } | null>(null)
   const read = React.useCallback(() => {
     const state = getWorkspaceSnapshot()
-    return { state, profiles: buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications) }
+    return { state, profiles: buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, liveAdvanceApplications(state)) }
   }, [getWorkspaceSnapshot])
   const open = React.useCallback(async (selector: CustomerSelector) => {
     const { state, profiles } = read()

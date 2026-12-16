@@ -1,4 +1,5 @@
 import {
+  liveAdvanceApplications,
   allocationSlice,
   areUnitsCompatible,
   buildInvoiceNumber,
@@ -307,7 +308,7 @@ export function collect(
   via: Payment["createdVia"] = "manual",
   at = new Date().toISOString()
 ) {
-  const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
+  const dues = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state))
   const bills = state.invoices
     .filter(
       (i) =>
@@ -497,7 +498,7 @@ export function returnQuantity(
   const updated = { ...bill, credits: [...(bill.credits ?? []), credit] }
   const net = netInvoice(updated)
   credit.amountPaise = netInvoice(bill).totalPaise - net.totalPaise
-  const due = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(bill.id)
+  const due = invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state)).get(bill.id)
   if (due === undefined || !Number.isSafeInteger(due) ||
       !Number.isSafeInteger(credit.amountPaise) || credit.amountPaise < 0) throw Error("Unable to validate the return amount.")
   credit.refundPaise = Math.max(0, credit.amountPaise - Math.max(0, due))
@@ -528,7 +529,7 @@ export function returnQuantity(
 }
 
 export function assertReturnEligible(state: AppState, invoiceId: string) {
-  if (state.customerAdvanceApplications?.some(row => row.invoiceId === invoiceId))
+  if (liveAdvanceApplications(state)?.some(row => row.invoiceId === invoiceId))
     throw Error("Returns on invoices with applied advances are not supported yet.")
 }
 
@@ -554,7 +555,7 @@ export function returnLines(
   const refundPaise = Math.max(
     0,
     amountPaise -
-      Math.max(0, invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(invoiceId)!)
+      Math.max(0, invoiceDues(state.invoices, state.payments, liveAdvanceApplications(state)).get(invoiceId)!)
   )
   if (
     refundPaise &&
