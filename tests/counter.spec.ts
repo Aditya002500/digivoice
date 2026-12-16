@@ -191,22 +191,29 @@ test("ambiguous products and missing prices leave the cart unchanged", async ({
     "Ask Digi — sales, stock, bills or commands"
   )
   const state = () =>
-    page.evaluate<AppState>(
-      () => JSON.parse(localStorage.getItem("digivoice.state.v1")!).state
+    page.evaluate<AppState | null>(
+      () => JSON.parse(localStorage.getItem("digivoice.state.v1") ?? "null")?.state ?? null
     )
   const activeItems = async () => {
     const s = await state()
-    return s.orders.find((order) => order.id === s.activeOrderId)?.items
+    return s?.orders.find((order) => order.id === s.activeOrderId)?.items
   }
+  // The initial state is persisted on hydration, not during page navigation.
+  await expect.poll(async () => Boolean(await state())).toBe(true)
   const before = await activeItems()
+  expect(before).toBeDefined()
+  const history = page.getByRole("log", { name: "Conversation history" })
   for (const command of ["add 1 packet amul", "add 2 kg quinoa"]) {
+    const assistantMessages = history.locator('.flex-row')
+    const prior = await assistantMessages.count()
     await input.fill(command)
     await input.press("Enter")
+    await expect.poll(() => assistantMessages.count()).toBeGreaterThan(prior)
     expect(await activeItems()).toEqual(before)
   }
   await input.fill("new product quinoa at 120 per kg")
   await input.press("Enter")
-  expect((await state()).products[0]).toMatchObject({
+  await expect.poll(async () => (await state())?.products[0]).toMatchObject({
     name: "quinoa",
     unit: "kg",
     pricePaise: 12000,

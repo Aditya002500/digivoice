@@ -1,4 +1,5 @@
 "use client"
+import { parseCsvReport } from "@/lib/digi-ai/csv-reports"
 import { useTheme } from "next-themes"
 import { wasteStock, batchChange } from "@/lib/digivoice/transactions"
 import { businessAnswer,splitRequest } from "@/lib/digivoice/intelligence"
@@ -1033,6 +1034,7 @@ export function DigiAiPanel({
   )
 
   const planner = useVoicePlan(replyButler, {
+    replyLocal: (message, tone) => { addAssistant(message, tone); void speakText(message, true) },
     voicePreferences,
     getPanelMode: () => commandsMode ? "commands" : "assistant",
     setPanelMode: mode => setCommandsMode(mode === "commands"),
@@ -1103,6 +1105,17 @@ export function DigiAiPanel({
         { id: localId("ask"), role: "user", text: display, via },
       ])
       setBusy(true)
+      if (livePlanner.proposal?.csv || parseCsvReport(text)) {
+        if (!livePlanner.proposal && currentButlerContext(butler.current, Date.now()).pending) {
+          const message = "Answer the previous question before requesting a CSV."
+          addAssistant(message, "info")
+          void speakText(message, true)
+        } else {
+          await livePlanner.route(text, undefined, original ?? display)
+        }
+        setBusy(false)
+        return
+      }
       const invoiceNavigation = livePlanner.proposal ? null : parseInvoiceNavigation(text)
       if (invoiceNavigation) {
         try {
@@ -2086,14 +2099,14 @@ export function DigiAiPanel({
             {planner.working && <p role="status" className="text-xs">Checking shop actions…</p>}
             {planner.proposal && (
               <section className="shrink-0 rounded-xl border bg-card p-3 text-xs" aria-label="Voice action review">
-                <strong>Review changes</strong>
-                <ol className="my-2 max-h-32 list-decimal overflow-auto pl-4">
+                <strong>{planner.proposal.csv ? "Review CSV download" : "Review changes"}</strong>
+                {!planner.proposal.csv && <ol className="my-2 max-h-32 list-decimal overflow-auto pl-4">
                   {planner.proposal.steps.map(({tool,...fields},index)=>(
                     <li key={index} className="mb-1 break-words">
                       {tool.replaceAll("_"," ")} · {Object.entries(fields).map(([key,value])=>key+" "+(Array.isArray(value)?value.map(p=>p.method+" ₹"+p.amount+(p.reference?" "+p.reference:"")).join(", ")||"credit":String(value))).join(" · ")}
                     </li>
                   ))}
-                </ol>
+                </ol>}
                 <p className="mb-2 max-h-24 overflow-auto whitespace-pre-line">{planner.proposal.preview.results.join("\n")}</p>
                 <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground" onClick={()=>void planner.respond(true)}>Confirm plan</button>
                 <button type="button" className="ml-2 p-2" onClick={()=>void planner.respond(false)}>Cancel plan</button>

@@ -17,6 +17,8 @@ import {
 } from "@/lib/digi-ai/voice-routing"
 import { planSchema, readOnly, type Operation } from "@/lib/digi-ai/voice-tools"
 import { preparePlan } from "@/lib/digi-ai/voice-executor"
+import { parseCsvReport, prepareCsvReport } from "@/lib/digi-ai/csv-reports"
+import { dateKeyInIst } from "@/lib/digi-ai/periods"
 import { voiceRecords } from "@/lib/digi-ai/voice-retrieval"
 import type { AppState, ParsedCommand } from "@/lib/digivoice/types"
 
@@ -30,6 +32,7 @@ type Proposal = {
   expires: number
   revision: number
   owner: string
+  csv?: ReturnType<typeof prepareCsvReport>
 }
 
 /** Per shop/profile, per browser. No microphone or cloud activity is triggered by reading preferences. */
@@ -92,6 +95,7 @@ export function useBrowserVoicePreferences(scope: string) {
 }
 
 type VoicePlanOptions = {
+  replyLocal?: (message: string, tone: "success" | "info" | "error") => void
   voicePreferences?: Pick<
     ReturnType<typeof useBrowserVoicePreferences>,
     "update"
@@ -148,6 +152,10 @@ export function useVoicePlan(
   const [working, setWorking] = React.useState(false)
   const [enabled, setEnabled] = React.useState<boolean>()
   const lock = React.useRef(false)
+  const consumedCsv = React.useRef(new WeakSet<Proposal>())
+  const replyLocal = React.useCallback((message: string, tone: "success" | "info" | "error") => {
+    (latest.current.options?.replyLocal ?? reply)(message, tone)
+  }, [reply])
   const request = React.useRef<AbortController | null>(null)
   const memory = React.useRef<{
     turns: string[]
@@ -190,6 +198,14 @@ export function useVoicePlan(
         throw Error(
           "The shop changed or this request expired. Please repeat your request."
         )
+      if (plan.csv) {
+        if (plan.csv.istDay && plan.csv.istDay !== dateKeyInIst(new Date())) {
+          throw Error("The India-time report date changed. Repeat the request.")
+        }
+        downloadFile(new Blob([plan.csv.body], { type: "text/csv;charset=utf-8" }), plan.csv.filename)
+        replyLocal("CSV download requested: " + plan.csv.filename + ".", "success")
+        return
+      }
       const { state, results, effects } = plan.preview
       for (const op of effects) {
         const host = latest.current.options
@@ -395,12 +411,14 @@ export function useVoicePlan(
       }
       reply(messages.join("\n"), "success")
     },
-    [reply, setTheme]
+    [reply, replyLocal, setTheme]
   )
 
   const respond = React.useCallback(
     async (approve: boolean) => {
-      if (!proposal || lock.current) return
+      if (!proposal || lock.current || consumedCsv.current.has(proposal)) return
+      if (proposal.csv) consumedCsv.current.add(proposal)
+      const replyReview = proposal.csv ? replyLocal : reply
       lock.current = true
       setProposal(null)
       setWorking(true)
@@ -408,11 +426,11 @@ export function useVoicePlan(
         if (approve) await execute(proposal)
         else {
           memory.current = null
-          reply("Cancelled. No changes saved.", "info")
+          replyReview(proposal.csv ? "Cancelled. No CSV downloaded." : "Cancelled. No changes saved.", "info")
         }
       } catch (error) {
-        reply(
-          error instanceof Error ? error.message : "Unable to save changes.",
+        replyReview(
+          error instanceof Error ? error.message : proposal.csv ? "Could not download the CSV." : "Unable to save changes.",
           "error"
         )
       } finally {
@@ -420,16 +438,16 @@ export function useVoicePlan(
         setWorking(false)
       }
     },
-    [execute, proposal, reply]
+    [execute, proposal, reply, replyLocal]
   )
 
   const route = React.useCallback(
-    async (text: string, parsed: ParsedCommand, original = text) => {
+    async (text: string, parsed: ParsedCommand | undefined, original = text) => {
       if (lock.current) return true
       if (proposal) {
         const choice = confirmationWord(text)
         if (choice === undefined)
-          reply("Say confirm or cancel for the displayed plan.", "info")
+          (proposal.csv ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
         else await respond(choice)
         return true
       }
@@ -442,6 +460,30 @@ export function useVoicePlan(
         previous.expires > Date.now()
           ? previous
           : null
+      const report = parseCsvReport(text)
+      if (report) {
+        if ("message" in report) replyLocal(report.message, "info")
+        else {
+          try {
+            if (context?.waiting) {
+              replyLocal("Answer the previous question before requesting a CSV.", "info")
+              return true
+            }
+            const now = Date.now()
+            const csv = prepareCsvReport(snapshot, report, now)
+            setProposal({
+              id: crypto.randomUUID(), source: text, original, steps: [], before: snapshot,
+              owner: shop.historyKey, revision: shop.getWorkspaceRevision(), expires: now + 90000, csv,
+              preview: { state: snapshot, effects: [], results: [csv.description] },
+            })
+            replyLocal("Review the local CSV download. Say confirm or cancel.", "info")
+          } catch (error) {
+            replyLocal(error instanceof Error ? error.message : "Could not prepare this report.", "error")
+          }
+        }
+        return true
+      }
+      if (!parsed) return false
       const quick = localPlan(text, shop.view)
       if (
         !quick &&
@@ -561,7 +603,7 @@ export function useVoicePlan(
         setWorking(false)
       }
     },
-    [enabled, execute, proposal, reply, respond, shop]
+    [enabled, execute, proposal, reply, replyLocal, respond, shop]
   )
   return { route, working, proposal, respond, reset, enabled }
 }
