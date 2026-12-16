@@ -70,7 +70,9 @@ import {
   parseToolArguments,
 } from "@/lib/digi-ai/tool-schemas"
 import { planButlerTurn, type ButlerTurn } from "@/lib/digi-ai/butler-turn"
-import type { ButlerContext } from "@/lib/digi-ai/butler-context"
+import { currentButlerContext, type ButlerContext } from "@/lib/digi-ai/butler-context"
+import { readStandaloneInvoiceStatus } from "@/lib/digi-ai/invoice-status"
+import { resolveExactCustomerReport } from "@/lib/digi-ai/browser-reads"
 import { butlerIssue, butlerLanguage, localize, readToolResult, toolResult } from "@/lib/digi-ai/butler-responses"
 import { downloadFile, invoicePdf } from "@/lib/digivoice/invoice-file"
 import { invoiceGmailUrl } from "@/lib/digivoice/gmail"
@@ -1093,6 +1095,50 @@ export function DigiAiPanel({
         { id: localId("ask"), role: "user", text: display, via },
       ])
       setBusy(true)
+      const invoiceStatus = livePlanner.proposal
+        ? undefined
+        : readStandaloneInvoiceStatus(text, stateRef.current)
+      if (invoiceStatus) {
+        const now = Date.now()
+        const previous = currentButlerContext(butler.current, now)
+        const language = butlerLanguage(text, previous.language)
+        if (previous.pending) {
+          // An invoice number is not the quantity/amount the earlier turn requested.
+          replyButler(localize(language, [
+            "Answer the previous question before looking up an invoice.",
+            "Invoice dekhne se pehle pichhle sawaal ka jawaab dijiye.",
+            "बिल देखने से पहले पिछले सवाल का जवाब दीजिए।",
+          ]), "info")
+        } else {
+          butler.current = {
+            ...previous,
+            at: now,
+            language,
+            invoiceId: invoiceStatus.invoiceId,
+            customerKey: invoiceStatus.customerKey,
+          }
+          replyButler(localize(language, invoiceStatus.text), "info")
+        }
+        setBusy(false)
+        return
+      }
+      const customerReport = livePlanner.proposal
+        ? null
+        : resolveExactCustomerReport(text, stateRef.current)
+      if (customerReport) {
+        const previous = currentButlerContext(butler.current, Date.now())
+        if (previous.pending) {
+          replyButler(localize(butlerLanguage(text, previous.language), [
+            "Answer the previous question before looking up a customer.",
+            "Customer dekhne se pehle pichhle sawaal ka jawaab dijiye.",
+            "ग्राहक का हिसाब देखने से पहले पिछले सवाल का जवाब दीजिए।",
+          ]), "info")
+        } else {
+          replyButler(customerReport.message, "info")
+        }
+        setBusy(false)
+        return
+      }
       const command = parseCommand(text, {
         products: stateRef.current.products,
         orders: stateRef.current.orders,

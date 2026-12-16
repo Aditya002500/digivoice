@@ -485,6 +485,7 @@ export function needsPlanning(raw: string, parsed: ParsedCommand) {
       "deleteProduct",
       "minStock",
       "barcode",
+      "expenses",
     ].includes(butlerHit.intent) &&
     !compoundRequest(text.replace(/\band add\b/i, ""))
   ) {

@@ -1,3 +1,5 @@
+import { expensePeriodPattern } from "./expense-report"
+
 /** Patterns are full utterances. Slots are resolved against current shop records before use. */
 export const BUTLER_KNOWLEDGE = {
   customer: {
@@ -656,6 +658,22 @@ export const BUTLER_KNOWLEDGE = {
       "What are my expenses today",
       "Aaj ke kharche dikhao",
       "आज के खर्च दिखाओ",
+      "Show expenses",
+      "Show {expensePeriod} expenses",
+      "Show my {expensePeriod} expenses",
+      "Show my expenses {expensePeriod}",
+      "{expensePeriod} expenses",
+      "Show {expensePeriod}'s expenses",
+      "Show expenses for {expensePeriod}",
+      "Show expenses {expensePeriod}",
+      "What are my expenses {expensePeriod}",
+      "How much did I spend {expensePeriod}",
+      "{expensePeriod} ke kharche dikhao",
+      "{expensePeriod} ka kharcha dikhao",
+      "{expensePeriod} kitna kharcha hua",
+      "{expensePeriod} के खर्च दिखाओ",
+      "{expensePeriod} का खर्च दिखाओ",
+      "{expensePeriod} कितना खर्च हुआ",
     ],
     recordExpense: [
       "Add ₹{amount} as {expense} expense",
@@ -724,6 +742,7 @@ export type ButlerIntent = {
 const numeric = "[+-]?(?:\\d[\\d,]*(?:\\.\\d+)?|\\.\\d+)"
 const slotPatterns: Record<string, string> = {
   amount: numeric,
+  expensePeriod: expensePeriodPattern,
   opening: numeric,
   payouts: numeric,
   counted: numeric,

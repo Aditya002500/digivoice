@@ -5,6 +5,8 @@ import {
   recognizeButler,
 } from "../lib/digi-ai/butler-knowledge"
 import { planButlerTurn } from "../lib/digi-ai/butler-turn"
+import { expenseReport } from "../lib/digi-ai/expense-report"
+import { preparePlan } from "../lib/digi-ai/voice-executor"
 import { BUTLER_CONTEXT_TTL_MS } from "../lib/digi-ai/butler-context"
 import { butlerIssue, toolResult } from "../lib/digi-ai/butler-responses"
 import { emptyState, applyWriteTool } from "../lib/digi-ai/tool-executor"
@@ -113,6 +115,7 @@ const entities: Record<string, string> = {
   brand: "Amul",
   barcode: "1234567890123",
   expense: "delivery",
+  expensePeriod: "this month",
   opening: "1000",
   payouts: "200",
   counted: "800",
@@ -475,6 +478,67 @@ test("Catalogue, expenses, reconciliation and reports use actual records and con
     /2026-12-13/
   )
   assert.doesNotMatch(butlerIssue("hinglish", "network"), /successful|ho gaya/)
+})
+
+test("expense reports honor all declared periods at the IST midnight and month boundary without changes", () => {
+  const clock = Date.parse("2026-12-01T00:15:00+05:30")
+  const expense = (id: string, at: string, amountPaise: number) =>
+    ({ id, description: id, at, amountPaise })
+  const expenses = [
+    expense("Earlier", "2026-11-27T12:00:00+05:30", 300),
+    expense("Before midnight", "2026-11-30T23:59:59+05:30", 800),
+    expense("At midnight", "2026-11-30T18:30:00Z", 500),
+    expense("Current entry", "2026-12-01T00:10:00+05:30", 1100),
+    expense("Future entry", "2026-12-01T00:16:00+05:30", 9900),
+    expense("Malformed date", "invalid", 9900),
+  ]
+  const state = { ...shop, expenses }
+  for (const [period, expected, count] of [
+    ["today", "₹16.00", 2],
+    ["yesterday", "₹8.00", 1],
+    ["week", "₹24.00", 3],
+    ["month", "₹16.00", 2],
+    ["all", "₹27.00", 4],
+  ] as const) {
+    const plan = preparePlan(state, [{ tool: "report", topic: "expenses", period }], clock)
+    assert.strictEqual(plan.state, state)
+    assert.deepEqual(plan.effects, [])
+    assert.ok(plan.results[0].split("\n")[0].includes(expected))
+    assert.equal(plan.results[0].split("\n").length, count + 1)
+    assert.doesNotMatch(plan.results[0], /Future entry|Malformed date/)
+  }
+  for (const [utterance, expected, heading] of [
+    ["Show expenses for yesterday", "₹8.00", /Yesterday/],
+    ["Show this month's expenses", "₹16.00", /This month/],
+    ["Show monthly expenses", "₹16.00", /This month/],
+    ["Show my expenses this month", "₹16.00", /This month/],
+    ["Is hafte ke kharche dikhao", "₹24.00", /Is hafte/],
+    ["इस महीने का खर्च दिखाओ", "₹16.00", /इस महीने/],
+    ["अब तक के खर्च दिखाओ", "₹27.00", /अब तक/],
+  ] as const) {
+    const turn = planButlerTurn(utterance, state, undefined, clock)
+    assert.equal(turn?.request.intent, "expenses")
+    assert.match(turn!.message, heading)
+    assert.ok(turn!.message.includes(expected), turn!.message)
+    assert.equal(turn?.action, undefined)
+    assert.equal(turn?.proposal, undefined)
+  }
+})
+
+test("expense report caps listed entries but includes all eligible expenses in its total", () => {
+  const at = "2026-12-01T00:00:00+05:30"
+  const clock = Date.parse(at)
+  const expenses = Array.from({ length: 37 }, (_, index) => ({
+    id: String(index), description: "Expense " + index, at, amountPaise: 100,
+  }))
+  const state = { ...shop, expenses }
+  const report = expenseReport(expenses, "today", clock)
+  assert.equal(report.totalPaise, 3700)
+  assert.equal(report.count, 37)
+  assert.equal(report.entries.length, 30)
+  const plan = preparePlan(state, [{ tool: "report", topic: "expenses" }], clock)
+  assert.match(plan.results[0], /₹37\.00 · 37 records/)
+  assert.equal(plan.results[0].split("\n").length, 31)
 })
 
 test("cart opening reuses the exact current customer and never proposes an invoice", () => {

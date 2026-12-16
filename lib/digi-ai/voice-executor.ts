@@ -26,7 +26,8 @@ import {
 } from "../digivoice/transactions"
 import { intelligence } from "../digivoice/intelligence"
 import { applyWriteTool, runReadTool } from "./tool-executor"
-import { dateKeyInIst } from "./periods"
+import { dateKeyInIst, PERIOD_LABEL } from "./periods"
+import { expenseReport } from "./expense-report"
 import { normalizeExactCustomerPhone, resolveCustomer, sameNameOrPhonetic } from "./resolve"
 
 function argumentsOf<T extends Operation>(operation: T) {
@@ -106,7 +107,7 @@ function exactInvoice(s: AppState, target: string, newBill: string) {
 function saveOrder(s: AppState, o: Order) {
   return { ...s, orders: s.orders.map((row) => (row.id === o.id ? o : row)) }
 }
-function report(s: AppState, op: Extract<Operation, { tool: "report" }>) {
+function report(s: AppState, op: Extract<Operation, { tool: "report" }>, now: number) {
   const query = op.query?.toLowerCase() ?? ""
   const includes = (value: string) => value.toLowerCase().includes(query)
   const lines = (rows: string[]) =>
@@ -205,12 +206,13 @@ function report(s: AppState, op: Extract<Operation, { tool: "report" }>) {
     }
     case "tasks":
       return lines(s.tasks.filter((t) => !t.done).map((t) => t.title))
-    case "expenses":
-      return lines(
-        (s.expenses ?? [])
-          .filter((e) => dateKeyInIst(e.at) === today())
-          .map((e) => e.description + " · " + formatINR(e.amountPaise))
-      )
+    case "expenses": {
+      const period = op.period ?? "today"
+      const data = expenseReport(s.expenses ?? [], period, now)
+      const summary = PERIOD_LABEL[period] + " expenses · " + formatINR(data.totalPaise) +
+        " · " + data.count + (data.count === 1 ? " record" : " records")
+      return [summary, ...data.entries.map((e) => e.description + " · " + formatINR(e.amountPaise))].join("\n")
+    }
     case "briefing":
       return intelligence(s).briefing
     case "expiry":
@@ -235,10 +237,10 @@ function report(s: AppState, op: Extract<Operation, { tool: "report" }>) {
 }
 
 // Preflight the full sequence on immutable snapshots. No I/O or commits here.
-export function preparePlan(base: AppState, input: Operation[]) {
+export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now()) {
   const steps = planSchema.parse(input)
   let state = base
-  const now = new Date().toISOString()
+  const now = new Date(nowMs).toISOString()
   const results: string[] = []
   const effects: Extract<
     Operation,
@@ -260,7 +262,7 @@ export function preparePlan(base: AppState, input: Operation[]) {
       case "clarify":
         throw Error(op.question)
       case "report":
-        results.push(report(s, op))
+        results.push(report(s, op, nowMs))
         break
       case "set_theme":
       case "navigate":

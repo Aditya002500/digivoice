@@ -4,7 +4,7 @@ import type { AppState } from "../lib/digivoice/types"
 
 test("named voice checkout reviews the exact non-active cart and downloads its saved invoice", async ({ page }) => {
   await page.goto("/demo")
-  const read = () => page.evaluate<AppState>(() => JSON.parse(localStorage.getItem("digivoice.public-demo.v1")!).state)
+  const read = () => page.evaluate<AppState>(() => JSON.parse(localStorage.getItem("digivoice.public-demo.v1") ?? "null")?.state)
   await expect.poll(async () => (await read())?.activeOrderId).toBeTruthy()
   const original = await read()
   const cart = original.orders.find(o => o.customerName === "Sunita Devi")!
@@ -31,7 +31,7 @@ test("standalone voice download waits for approval and downloads only the exact 
     return route.fulfill({ json: { configured: false } })
   })
   await page.goto("/demo")
-  const read = () => page.evaluate<AppState>(() => JSON.parse(localStorage.getItem("digivoice.public-demo.v1")!).state)
+  const read = () => page.evaluate<AppState>(() => JSON.parse(localStorage.getItem("digivoice.public-demo.v1") ?? "null")?.state)
   await expect.poll(async () => (await read())?.invoices?.length).toBeGreaterThan(0)
   const original = await read()
   const bill = original.invoices.at(-1)!
@@ -75,7 +75,7 @@ test("voice Gmail draft opens for the saved recipient without sending", async ({
     route.fulfill({ contentType: "text/html", body: "<h1>Intercepted test draft</h1>" })
   )
   await page.goto("/demo")
-  const read = () => page.evaluate<AppState>(() => JSON.parse(localStorage.getItem("digivoice.public-demo.v1")!).state)
+  const read = () => page.evaluate<AppState>(() => JSON.parse(localStorage.getItem("digivoice.public-demo.v1") ?? "null")?.state)
   await expect.poll(async () => (await read())?.invoices?.length).toBeGreaterThan(0)
   const before = await read()
   const bill = before.invoices.find(i => i.customerEmail?.endsWith("@example.com"))!

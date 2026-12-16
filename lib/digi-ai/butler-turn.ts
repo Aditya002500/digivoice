@@ -45,6 +45,7 @@ import {
 import { orderProfit, shopReports } from "./butler-reports"
 import { normalizeText, resolveProduct } from "./resolve"
 import { dateKeyInIst } from "./periods"
+import { expensePeriodFromAlias, expensePeriodLabel, expenseReport } from "./expense-report"
 import { stripWakePhrase } from "./wake"
 import type { ToolProposal } from "./types"
 
@@ -2045,7 +2046,24 @@ ${state.shop.name}`,
         "Dashboard khol diya, sir.",
         "डैशबोर्ड खोल दिया है, सर।",
       ])
-    case "expenses":
+    case "expenses": {
+      const period = expensePeriodFromAlias(entities.expensePeriod)
+      const [english, hinglish, hindi] = expensePeriodLabel[period]
+      const report = expenseReport(state.expenses ?? [], period, now)
+      const total = formatINR(report.totalPaise)
+      return output(
+        [
+          english + ": recorded expenses total " + total + ", sir.",
+          hinglish + " " + total + " ka kharcha darj hai, sir.",
+          hindi + " " + total + " का खर्च दर्ज है, सर।",
+        ],
+        {
+          entries: report.entries.map(
+            (expense) => expense.description + " · " + formatINR(expense.amountPaise)
+          ),
+        }
+      )
+    }
     case "recordExpense":
     case "drawer":
     case "close":
@@ -2064,28 +2082,11 @@ ${state.shop.name}`,
       const payments = state.payments.filter((payment) =>
         onDay(payment.createdAt)
       )
-      const expenseTotal = formatINR(
-        expenses.reduce((sum, expense) => sum + expense.amountPaise, 0)
-      )
       const cash = formatINR(
         payments
           .filter((payment) => payment.method === "cash")
           .reduce((sum, payment) => sum + payment.amountPaise, 0)
       )
-      if (intent === "expenses")
-        return output(
-          [
-            `Today's recorded expenses total ${expenseTotal}, sir.`,
-            `Aaj ${expenseTotal} ka kharcha darj hai, sir.`,
-            `आज ${expenseTotal} का खर्च दर्ज है, सर।`,
-          ],
-          {
-            entries: expenses.map(
-              (expense) =>
-                `${expense.description} · ${formatINR(expense.amountPaise)}`
-            ),
-          }
-        )
       if (intent === "recordExpense") {
         const amount = amountPaise(entities.amount)
         if (!Number.isSafeInteger(amount) || amount <= 0)

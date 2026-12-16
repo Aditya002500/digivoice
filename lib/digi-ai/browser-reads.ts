@@ -8,6 +8,8 @@ import {
   customerBalances,
   formatINR,
   inPeriod,
+  normalizeCustomerName,
+  normalizeCustomerPhone,
   pendingOrders,
   profitInPeriod,
   qtyLabel,
@@ -17,9 +19,15 @@ import {
   UNIT_META,
 } from "@/lib/digivoice/billing"
 import { detectLanguage, findProduct } from "@/lib/digivoice/parser"
-import { findCustomer, customerMatches } from "@/lib/digi-ai/browser-writes"
-import { buildCustomerProfiles, type CustomerPurchase } from "@/lib/digivoice/customer-360"
+import { customerMatches } from "@/lib/digi-ai/browser-writes"
+import { normalizeExactCustomerPhone } from "@/lib/digi-ai/resolve"
+import {
+  buildCustomerProfiles,
+  type CustomerProfile,
+  type CustomerPurchase,
+} from "@/lib/digivoice/customer-360"
 import { stripWakePhrase } from "@/lib/digi-ai/wake"
+import { readStandaloneInvoiceStatus } from "./invoice-status"
 
 /**
  * Instant, grounded answers for the questions shopkeepers ask most. These skip
@@ -116,23 +124,243 @@ function productSales(state: AppState, product: Product, period: Period) {
   return { quantity, revenuePaise, bills }
 }
 
+const DUES_QUERY =
+  /\b(?:dues?|udhaar|udhar|baaki|baki|bakaya|outstanding|balances?|owed|owe|owes|owing)\b|बकाया/i
+const HISTORY_QUERY =
+  /\b(?:history|last order|purchases?|bought|buy|kharid\w*|kharida|kharide|liya|liye)\b/i
+const NAMED_DUES = /\b(?:dues?|udhaar|udhar|baaki|baki|bakaya|outstanding|balances?)\s+(?:for|of|on)\s+(.+)$/i
+const PHONE_HINT =
+  /(?:\b(?:phone|mobile)(?:\s+number)?(?:\s+(?:ending(?:\s+(?:in|with))?|suffix))?|\b(?:ending(?:\s+(?:in|with))?|suffix)|फोन|मोबाइल)\s*[:#=]?\s*$/i
+const PHONE_MENTION = /\b(?:phone|mobile|phone number|mobile number|suffix)\b|फोन|मोबाइल/i
+const PHONE_SCAFFOLD = new Set(
+  "a an and as at bill bills by can completed customer customers details did do does due dues ending find for full give has have her him his history how i in invoice invoices is last me mobile much my number of on order orders outstanding owe owed owes owing phone please profile purchase purchases remaining report s same see show signed status suffix tell the their this to today total unpaid up what which with yesterday ka ki ke hai kitna kitni dikhao batao baaki baki udhaar bakaya balance balances"
+    .split(" ")
+)
+
+type ReportCustomer =
+  | { kind: "none" }
+  | { kind: "missing" }
+  | { kind: "ambiguous"; names: string[] }
+  | { kind: "found"; profile: CustomerProfile }
+
+function namesInText(profiles: CustomerProfile[], text: string) {
+  const transcript = ` ${normalizeCustomerName(text.replace(/[’']/g, ""))} `
+  const nameOf = (p: CustomerProfile) => normalizeCustomerName(p.name.replace(/[’']/g, ""))
+  const full = profiles.filter((p) => {
+    const name = nameOf(p)
+    return name && transcript.includes(` ${name} `)
+  })
+  if (full.length) return full
+  return profiles.filter((p) => {
+    const first = nameOf(p).split(" ")[0]
+    return first.length >= 3 && transcript.includes(` ${first} `)
+  })
+}
+
+function reportCustomer(
+  state: AppState,
+  text: string,
+  profiles: CustomerProfile[],
+  exactTarget?: string
+): ReportCustomer {
+  const ambiguous = (rows: CustomerProfile[]): ReportCustomer => ({
+    kind: "ambiguous",
+    names: [...new Set(rows.map((row) => row.name))],
+  })
+  const savedPhones = [
+    ...state.invoices.map((row) => row.customerPhone),
+    ...state.payments.map((row) => row.customerPhone),
+    ...state.orders.map((row) => row.customerPhone),
+    ...(state.customers ?? []).map((row) => row.phone),
+  ]
+  const hasLegacyConflict = (key: string | undefined) => Boolean(
+    key && savedPhones.some((phone) =>
+      normalizeCustomerPhone(phone) === key &&
+      normalizeExactCustomerPhone(phone ?? "") !== key
+    )
+  )
+  const byName = exactTarget === undefined
+    ? namesInText(profiles, text)
+    : profiles.filter((profile) => {
+      const name = normalizeCustomerName(profile.name.replace(/[’']/g, ""))
+      const wanted = normalizeCustomerName(exactTarget.replace(/[’']/g, ""))
+      return name === wanted || (
+        wanted.length >= 3 && !wanted.includes(" ") && name.split(" ")[0] === wanted
+      )
+    })
+  // Allow an explicitly introduced suffix, or a complete phone written with
+  // ordinary formatting. Do not interpret purchase amounts or order codes as
+  // phone numbers; a short bare number has no selector meaning.
+  const phoneReport = DUES_QUERY.test(text) || HISTORY_QUERY.test(text)
+  const numbers = phoneReport
+    ? [...text.matchAll(/(?<![\p{L}\p{N}-])\+?\(?[0-9०-९](?:[0-9०-९(). \t-]*[0-9०-९)])?(?![\p{L}\p{N}-])/gu)]
+        .map((match) => {
+          const raw = match[0]
+          const digits = raw.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966)).replace(/\D/g, "")
+          const hint = text.slice(0, match.index)
+          return { raw, digits, hint: PHONE_HINT.test(hint) }
+        })
+        .filter(({ digits, hint }) => hint || digits.length >= 10)
+    : []
+  if (numbers.length) {
+    if (numbers.length !== 1) return { kind: "missing" }
+    const [{ raw, digits, hint }] = numbers
+    const exact = normalizeExactCustomerPhone(raw)
+    const suffix = hint && /^[0-9०-९]{4,9}$/.test(raw) ? digits : ""
+    if (!exact && !suffix) return { kind: "missing" }
+
+    // The number is an independent selector: a conflicting or unknown name
+    // never falls back to the phone, and a failing phone never falls back to the
+    // name. A suffix collision isn't resolved by picking an arbitrary profile.
+    if (exact && hasLegacyConflict(exact)) return ambiguous([])
+    const byPhone = profiles.filter((profile) => {
+      const phone = normalizeExactCustomerPhone(profile.phone ?? "")
+      return exact ? phone === exact : phone?.endsWith(suffix)
+    })
+    if (byPhone.length > 1) return ambiguous(byPhone)
+    if (byPhone.length !== 1) return { kind: "missing" }
+
+    const [profile] = byPhone
+    if (byName.length && !byName.includes(profile)) return { kind: "missing" }
+    const acceptedNameWords = new Set(
+      normalizeCustomerName(profile.name.replace(/[’']/g, "")).split(" ")
+    )
+    const remaining = normalizeCustomerName(text.replace(raw, "").replace(/[’']/g, "")).split(" ")
+    if (remaining.some((word) =>
+      word && !PHONE_SCAFFOLD.has(word) && !acceptedNameWords.has(word)
+    )) return { kind: "missing" }
+
+    // Older records group on a lossy last-10-digit key. An invalid old phone
+    // can share that key and pollute the selected profile; never disclose it.
+    const normalized = normalizeExactCustomerPhone(profile.phone ?? "")
+    if (hasLegacyConflict(normalized)) return ambiguous(byPhone)
+
+    return { kind: "found", profile }
+  }
+  if (phoneReport && PHONE_MENTION.test(text)) return { kind: "missing" }
+  const legacyNames = customerMatches(text, state)
+  if (legacyNames.length > 1) return { kind: "ambiguous", names: legacyNames }
+  if (byName.length > 1) return ambiguous(byName)
+  if (byName.length === 1) {
+    const [profile] = byName
+    if (hasLegacyConflict(normalizeCustomerPhone(profile.phone))) return ambiguous(byName)
+    return { kind: "found", profile }
+  }
+  if (NAMED_DUES.test(text)) return { kind: "missing" }
+  return { kind: "none" }
+}
+
+function selectionIssue(
+  selected: Extract<ReportCustomer, { kind: "missing" | "ambiguous" }>,
+  english: boolean
+): { message: string } {
+  if (selected.kind === "ambiguous") {
+    const names = selected.names.length > 1 ? `: ${selected.names.join(", ")}` : ""
+    return {
+      message: english
+        ? `I found more than one customer${names}. Which one do you mean? Use the full phone number to identify the customer.`
+        : `Ek se zyada customer mile${names}. Aap kaunse wale ki baat kar rahe hain? Poora phone number batayein.`,
+    }
+  }
+  return {
+    message: english
+      ? "I could not match those customer details. Check the name and full phone number."
+      : "Yeh customer details nahi mili. Naam aur poora phone number check karein.",
+  }
+}
+
+const HISTORY_REPORTS = [
+  /^(?:show(?: me)?|give me|display|list)\s+(?:the\s+)?(?:purchase\s+)?history\s+(?:for|of)\s+(.+)$/i,
+  /^(?:show(?: me)?|give me)\s+(.+?)['’]s\s+purchase history$/i,
+  /^(.+?)\s+ki\s+purchase history\s+(?:dikhao|batao)$/i,
+  /^(.+?)\s+की\s+(?:खरीदारी|खरीद)\s+का\s+इतिहास\s+(?:दिखाओ|बताओ)$/u,
+] as const
+
+const DUE_REPORTS = [
+  /^(?:(?:show(?: me)?|give me|display)\s+)?(?:the\s+)?(?:remaining\s+dues?|dues|outstanding(?:\s+balance)?|balance)\s+(?:for|of)\s+(.+)$/i,
+  /^how much does\s+(.+?)\s+owe(?: me)?$/i,
+  /^show(?: me)?\s+(.+?)['’]s\s+(?:dues|udhaar|outstanding balance|balance)$/i,
+  /^(.+?)\s+ka\s+(?:kitna\s+)?(?:udhaar|udhar|baaki|bakaya)(?:\s+(?:baaki|hai|batao|dikhao))*$/i,
+  /^(.+?)\s+का\s+(?:कितना\s+)?(?:बकाया|उधार)(?:\s+(?:है|दिखाओ|बताओ))*$/u,
+] as const
+
+/** Run before planning only for explicit, single, read-only customer reports. */
+export function resolveExactCustomerReport(
+  transcript: string,
+  state: AppState
+): { message: string } | null {
+  const text = stripWakePhrase(transcript).replace(/[.?!।]+$/u, "").trim()
+  if (
+    text.length > 240 ||
+    /[;\n\r&₹%]/u.test(text) ||
+    /\b[A-Z]+-[A-Z0-9-]*\d[A-Z0-9-]*\b/i.test(text) ||
+    /\b(?:and|then|also|aur|phir|add|apply|record|collect|pay|settle|charge|refund|send|download|export|print|create|remove|update|delete|cancel|checkout|bhejo|jodo|badlo)\b|और|फिर|भेजो|हटाओ|जोड़ो|करो/u.test(text.toLowerCase())
+  ) return null
+
+  const findTarget = (patterns: readonly RegExp[]) =>
+    patterns.map((pattern) => pattern.exec(text)?.[1]?.trim()).find(Boolean)
+  const history = findTarget(HISTORY_REPORTS)
+  const target = history ?? findTarget(DUE_REPORTS)
+  if (!target) return null
+
+  const english = detectLanguage(text) === "English"
+  const selector = target
+    .replace(/(?:फोन|मोबाइल)(?:\s+नं?बर)*/gu, "phone")
+  const profiles = buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers)
+  const selected = reportCustomer(
+    state, `Show ${history ? "purchase history" : "dues"} for ${selector}`, profiles, selector
+  )
+  if (selected.kind !== "found") {
+    return selectionIssue(selected.kind === "none" ? { kind: "missing" } : selected, english)
+  }
+  const { profile } = selected
+  if (!history) {
+    const amount = formatINR(Math.max(0, profile.outstandingPaise))
+    return {
+      message: english
+        ? `${profile.name}'s outstanding balance is ${amount}.`
+        : `${profile.name} ka ${amount} baaki hai.`,
+    }
+  }
+  const lines = profile.purchases.slice(0, 5).map((row) => {
+    const status = row.outstandingPaise > 0
+      ? `${formatINR(row.outstandingPaise)} ${english ? "due" : "baaki"}`
+      : "Paid"
+    return `${row.number} · ${formatINR(row.totalPaise)} · ${status}`
+  })
+  return {
+    message: lines.length
+      ? `${profile.name} · ${pluralBills(profile.invoiceCount)}\n${lines.join("\n")}`
+      : english
+        ? `${profile.name} has no completed purchases.`
+        : `${profile.name} ki koi complete purchase nahi hai.`,
+  }
+}
+
 export function resolveBrowserRead(
   transcript: string,
   state: AppState
 ): { message: string } | null {
   const text = stripWakePhrase(transcript)
   if (!text) return null
-  if (!QUERY.test(text) && text.split(/\s+/).length > 4) return null
+  const invoiceStatus = readStandaloneInvoiceStatus(text, state)
+  if (invoiceStatus) return { message: invoiceStatus.text[detectLanguage(text) === "English" ? 0 : 1] }
+  const exactReport = resolveExactCustomerReport(text, state)
+  if (exactReport) return exactReport
+  if (!QUERY.test(text) && !DUES_QUERY.test(text) && text.split(/\s+/).length > 4) return null
   const english = detectLanguage(text) === "English"
-  const customer = findCustomer(text, state)
-  const candidates = customerMatches(text, state)
-  if (candidates.length > 1) {
-    return {
-      message: english
-        ? `I found more than one customer: ${candidates.join(", ")}. Which one do you mean?`
-        : `Ek se zyada customer mile: ${candidates.join(", ")}. Aap kaunse wale ki baat kar rahe hain?`,
-    }
+  const profiles = buildCustomerProfiles(
+    state.invoices,
+    state.payments,
+    state.orders,
+    state.customers
+  )
+  const selected = reportCustomer(state, text, profiles)
+  if (selected.kind === "ambiguous" || selected.kind === "missing") {
+    return selectionIssue(selected, english)
   }
+  const profile = selected.kind === "found" ? selected.profile : undefined
+  const customer = profile?.name
 
   // One-line business summary used by the chip of the same name.
   if (/\b(?:summary|overview)\b/i.test(text)) {
@@ -272,8 +500,8 @@ export function resolveBrowserRead(
     }
   }
 
-  // An exact order or invoice lookup.
-  const code = text.match(/\b(?:ORD|INV)-[A-Za-z0-9-]+\b/i)?.[0]
+  // Explicit invoice reads are handled above. Resolve exact order references here.
+  const code = text.match(/\bORD-[A-Za-z0-9-]+\b/i)?.[0]
   if (code) {
     const order = state.orders.find(
       (entry) => entry.code.toLowerCase() === code.toLowerCase()
@@ -283,16 +511,6 @@ export function resolveBrowserRead(
         message: english
           ? `${order.code} is ${order.status.toLowerCase()} for ${order.customerName}, total ${formatINR(order.totalPaise)}, ${order.items.length} item${order.items.length === 1 ? "" : "s"}.`
           : `${order.code} ${order.status.toLowerCase()} hai, customer ${order.customerName}, total ${formatINR(order.totalPaise)}, ${order.items.length} item.`,
-      }
-    }
-    const invoice = state.invoices.find(
-      (entry) => entry.number.toLowerCase() === code.toLowerCase()
-    )
-    if (invoice) {
-      return {
-        message: english
-          ? `${invoice.number} is for ${invoice.customerName}, total ${formatINR(invoice.totalPaise)} including ${formatINR(invoice.taxPaise)} tax, email ${invoice.emailStatus.toLowerCase()}.`
-          : `${invoice.number} customer ${invoice.customerName} ke liye hai, total ${formatINR(invoice.totalPaise)} (tax ${formatINR(invoice.taxPaise)}), email ${invoice.emailStatus.toLowerCase()}.`,
       }
     }
     return {
@@ -432,21 +650,11 @@ export function resolveBrowserRead(
   // A customer's completed purchases, discounts, products, payments or
   // balance. Completed history comes from immutable invoices only; open carts
   // are never counted as purchases.
-  if (customer) {
-    const profile = buildCustomerProfiles(
-      state.invoices,
-      state.payments,
-      state.orders
-    ).find((entry) => entry.name === customer)
-    const balance = customerBalances(state.invoices, state.payments).find(
-      (row) => row.name === customer
-    )
+  if (profile && customer) {
+    const balance = profile
     const wantsDiscounts =
       /\b(?:discounts?|chhoot|chhut|riayat|percent off|pratishat)\b/i.test(text)
-    const wantsHistory =
-      /\b(?:history|last order|purchases?|bought|buy|kharid\w*|kharida|kharide|liya|liye)\b/i.test(
-        text
-      )
+    const wantsHistory = HISTORY_QUERY.test(text)
     const wantsProducts =
       /\b(?:frequent|favourite|favorite|most bought|usually)\b/i.test(text) ||
       (/\b(?:products?|items?)\b/i.test(text) &&
@@ -538,7 +746,8 @@ export function resolveBrowserRead(
       }
     }
 
-    if (/\b(?:phone|mobile|number|contact)\b/i.test(text) && profile?.phone) {
+    if (!DUES_QUERY.test(text) &&
+        /\b(?:phone|mobile|number|contact)\b/i.test(text) && profile.phone) {
       return {
         message: english
           ? `${customer}'s phone number is ${profile.phone}.`
@@ -903,16 +1112,13 @@ export function resolveBrowserRead(
 
   // Outstanding dues, optionally for one customer.
   if (
-    /\b(?:dues?|udhaar|udhar|baaki|baki|bakaya|outstanding|balances?|owed|owe|owes|owing)\b|बकाया/i.test(
-      text
-    )
+    DUES_QUERY.test(text)
   ) {
     const balances = customerBalances(state.invoices, state.payments).filter(
       (balance) => balance.outstandingPaise > 0
     )
-    if (customer) {
-      const row = balances.find((balance) => balance.name === customer)
-      const amount = row?.outstandingPaise ?? 0
+    if (profile && customer) {
+      const amount = Math.max(0, profile.outstandingPaise)
       return {
         message: english
           ? amount
