@@ -73,7 +73,7 @@ export function prepareVoiceReturn(state: AppState, op: ReturnOperation, now = D
     ? returnLines(state, bill.id, [line.id], op.reason, op.method, { at, via: "voice" })
     : returnQuantity(state, bill.id, line.id, requested, op.reason, op.method, { at, via: "voice" })
   const credit = next.invoices.find(i => i.id === bill.id)?.credits?.at(-1)
-  const due = invoiceDues(next.invoices, next.payments).get(bill.id)
+  const due = invoiceDues(next.invoices, next.payments, next.customerAdvanceApplications).get(bill.id)
   if (!credit || !Number.isSafeInteger(credit.amountPaise) || credit.amountPaise < 0 ||
       !Number.isSafeInteger(credit.refundPaise) || credit.refundPaise < 0 ||
       due === undefined || !Number.isSafeInteger(due)) throw Error("Could not verify the return totals.")
@@ -125,7 +125,7 @@ export function hasSavedVoiceReturn(state: AppState, review: VoiceReturnReview) 
     credit.quantityReturn?.itemId === review.credit.quantityReturn?.itemId &&
     credit.quantityReturn?.stockUnit === review.credit.quantityReturn?.stockUnit &&
     returnedPhysicalUnits(bill, review.lineId) === review.returned &&
-    invoiceDues(state.invoices, state.payments).get(review.invoiceId) === review.due &&
+    invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(review.invoiceId) === review.due &&
     (review.refund ? refunds.length === 1 && refunds[0].id === review.refund.id &&
       refunds[0].invoiceId === review.invoiceId && refunds[0].amountPaise === review.refund.amountPaise &&
       refunds[0].method === review.refund.method : refunds.length === 0) &&

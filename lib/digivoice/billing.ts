@@ -1,6 +1,7 @@
 import {dateKeyInIst,periodBounds} from "../digi-ai/periods"
 import type {
   CreditNote,
+  CustomerAdvanceApplication,
   DailySalesPoint,
   Invoice,
   Order,
@@ -471,9 +472,12 @@ export function paymentOwnerResolver(invoices: Invoice[]) {
   }
 }
 
+export type InvoiceAdvance = Pick<CustomerAdvanceApplication, "invoiceId" | "amountPaise">
+
 export function customerBalances(
   invoices: Invoice[],
-  payments: Payment[]
+  payments: Payment[],
+  advanceApplications: readonly InvoiceAdvance[] = []
 ): CustomerBalance[] {
   const map = new Map<string, CustomerBalance>()
   const ensure = (name: string, phone: string | undefined, at: string) => {
@@ -499,7 +503,11 @@ export function customerBalances(
     return created
   }
 
+  const appliedByCustomer = new Map<string, number>()
+  const advances = invoiceAdvanceTotals(advanceApplications)
   for (const invoice of invoices) {
+    const key = customerKey(invoice.customerName, invoice.customerPhone)
+    appliedByCustomer.set(key, (appliedByCustomer.get(key) ?? 0) + (advances.get(invoice.id) ?? 0))
     const balance = ensure(invoice.customerName, invoice.customerPhone, invoice.createdAt)
     balance.billedPaise += netInvoice(invoice).totalPaise
     balance.invoices.push(invoice.number)
@@ -513,7 +521,7 @@ export function customerBalances(
   return [...map.values()]
     .map((balance) => ({
       ...balance,
-      outstandingPaise: balance.billedPaise - balance.paidPaise,
+      outstandingPaise: balance.billedPaise - balance.paidPaise - (appliedByCustomer.get(balance.key) ?? 0),
       invoices: [...new Set(balance.invoices)],
     }))
     .sort((a, b) => b.outstandingPaise - a.outstandingPaise)
@@ -725,7 +733,13 @@ export function netInvoice(invoice: Invoice): Invoice {
 }
 
 // Older receipts may only identify a customer. Allocate those after explicit links.
-export function invoiceDues(invoices:Invoice[],payments:Payment[]){
+export function invoiceAdvanceTotals(applications: readonly InvoiceAdvance[] = []) {
+  const totals = new Map<string, number>()
+  for (const row of applications) totals.set(row.invoiceId, (totals.get(row.invoiceId) ?? 0) + row.amountPaise)
+  return totals
+}
+
+export function invoiceDues(invoices:Invoice[],payments:Payment[],applications:readonly InvoiceAdvance[] = []){
   const dues=new Map(invoices.map(i=>[i.id,netInvoice(i).totalPaise]))
   const resolve = paymentOwnerResolver(invoices)
   const unlinked=new Map<string,number>()
@@ -742,6 +756,11 @@ export function invoiceDues(invoices:Invoice[],payments:Payment[]){
     const amount=Math.min(Math.max(0,dues.get(i.id)!),unlinked.get(key)??0)
     dues.set(i.id,dues.get(i.id)!-amount)
     unlinked.set(key,(unlinked.get(key)??0)-amount)
+  }
+  // Legacy unlinked receipts keep their original oldest-due-first allocation.
+  // An explicit internal allocation is a settlement, never a receipt.
+  for (const [id, applied] of invoiceAdvanceTotals(applications)) {
+    if (dues.has(id)) dues.set(id, dues.get(id)! - applied)
   }
   return dues
 }

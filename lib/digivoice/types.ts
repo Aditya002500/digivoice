@@ -185,7 +185,7 @@ export interface Order {
 }
 
 export const RETAIL_LEDGER_HEADER = "X-DigiVoice-Retail-Ledger"
-export const RETAIL_LEDGER_VERSION = "3"
+export const RETAIL_LEDGER_VERSION = "4"
 
 export interface CreditNote {
   id: string
@@ -325,7 +325,17 @@ export interface CustomerAdvance {
   receiptConfirmed: true
 }
 
+export interface CustomerAdvanceApplication {
+  id: string
+  invoiceId: string
+  phone: string
+  customerName: string
+  amountPaise: number
+  createdAt: string
+}
+
 export interface AppState {
+  customerAdvanceApplications?: CustomerAdvanceApplication[]
   customerAdvances?: CustomerAdvance[]
   closings?: ShopClosing[]
   customers?: CustomerContact[]

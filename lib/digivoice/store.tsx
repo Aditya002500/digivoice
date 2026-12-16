@@ -2658,15 +2658,15 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
   )
 
   const customers = React.useMemo(
-    () => buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers),
-    [state.invoices, state.payments, state.orders, state.customers]
+    () => buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications),
+    [state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications]
   )
 
   const registerCustomer = React.useCallback((name: string): ActionResult => {
     const current = stateRef.current
     name = name.trim()
     if (!name || name.length > 120) return { ok: false, message: "Enter a customer name." }
-    const existing = buildCustomerProfiles(current.invoices, current.payments, current.orders, current.customers)
+    const existing = buildCustomerProfiles(current.invoices, current.payments, current.orders, current.customers, current.customerAdvanceApplications)
     if (existing.some(profile => profile.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
       return { ok: false, message: "That customer is already in the customer list." }
     }
@@ -2731,7 +2731,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       const profile = buildCustomerProfiles(
         current.invoices,
         current.payments,
-        current.orders
+        current.orders, current.customers, current.customerAdvanceApplications
       ).find((entry) =>
         entry.purchases.some((purchase) => purchase.invoiceId === invoiceId)
       )

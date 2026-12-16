@@ -189,7 +189,7 @@ export function intelligence(state: AppState, key = today()) {
         formatINR(average) +
         "."
     )
-  const dues = invoiceDues(state.invoices, state.payments)
+  const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
   for (const i of state.invoices) {
     const due = dues.get(i.id)!
     const days = age(dateKeyInIst(i.createdAt), key)

@@ -2,6 +2,8 @@ import {
   billedLine,
   editDistance,
   invoiceDues,
+  invoiceAdvanceTotals,
+  type InvoiceAdvance,
   netInvoice,
   paymentOwnerResolver,
   customerKey,
@@ -53,6 +55,7 @@ export interface CustomerPurchase {
   totalPaise: number
   discountPercent: number
   paidPaise: number
+  advanceAppliedPaise?: number
   outstandingPaise: number
   emailStatus: Invoice["emailStatus"]
 }
@@ -180,7 +183,8 @@ export function buildCustomerProfiles(
   invoices: Invoice[],
   payments: Payment[],
   orders: Order[],
-  contacts: CustomerContact[] = []
+  contacts: CustomerContact[] = [],
+  applications: readonly InvoiceAdvance[] = []
 ): CustomerProfile[] {
   const map = new Map<string, MutableProfile>()
   const resolve = paymentOwnerResolver(invoices)
@@ -191,7 +195,8 @@ export function buildCustomerProfiles(
     )
   }
 
-  const dues=invoiceDues(invoices,payments)
+  const dues=invoiceDues(invoices,payments,applications)
+  const advances=invoiceAdvanceTotals(applications)
   for (const invoice of invoices.map(netInvoice)) {
     const profile = ensureProfile(
       map,
@@ -201,7 +206,8 @@ export function buildCustomerProfiles(
     )
     const order = orders.find((entry) => entry.id === invoice.orderId)
     const items = invoice.items.map(purchaseLine)
-    const paidPaise=invoice.totalPaise-dues.get(invoice.id)!
+    const advanced = advances.get(invoice.id) ?? 0
+    const paidPaise = invoice.totalPaise - dues.get(invoice.id)! - advanced
     const discountPercent =
       invoice.subtotalPaise > 0
         ? (invoice.discountPaise / invoice.subtotalPaise) * 100
@@ -219,7 +225,8 @@ export function buildCustomerProfiles(
       totalPaise: invoice.totalPaise,
       discountPercent,
       paidPaise,
-      outstandingPaise: invoice.totalPaise - paidPaise,
+      ...(advanced ? { advanceAppliedPaise: advanced } : {}),
+      outstandingPaise: dues.get(invoice.id)!,
       emailStatus: invoice.emailStatus,
     })
     profile.billedPaise += invoice.totalPaise
@@ -302,6 +309,7 @@ export function buildCustomerProfiles(
           orders: _orderIds.size,
         }))
         .sort((a, b) => b.billedPaise - a.billedPaise || b.quantity - a.quantity)
+      const applied = profile.purchases.reduce((sum, purchase) => sum + (purchase.advanceAppliedPaise ?? 0), 0)
       return {
         key: profile.key,
         name: profile.name,
@@ -319,7 +327,7 @@ export function buildCustomerProfiles(
         ),
         billedPaise: profile.billedPaise,
         paidPaise: profile.paidPaise,
-        outstandingPaise: profile.billedPaise - profile.paidPaise,
+        outstandingPaise: profile.billedPaise - profile.paidPaise - applied,
         invoiceCount: profile.invoiceCount,
         totalDiscountPaise: profile.totalDiscountPaise,
         discountedInvoiceCount: profile.discountedInvoiceCount,
@@ -458,6 +466,7 @@ export function customerCsv(profile: CustomerProfile): string {
       "Paid",
       "Outstanding",
       "Line discounts",
+      "Advance applied",
     ]),
   ]
   for (const purchase of profile.purchases) {
@@ -491,6 +500,7 @@ export function customerCsv(profile: CustomerProfile): string {
               `${item.name} ${item.discountPercent}% (-${rupees(item.discountPaise)})`
           )
           .join("; "),
+        rupees(purchase.advanceAppliedPaise ?? 0),
       ])
     )
   }
@@ -510,6 +520,7 @@ export function customerListCsv(profiles: CustomerProfile[]): string {
       "Total discount",
       "Last purchase",
       "Last payment",
+      "Advance applied",
     ]),
   ]
   for (const profile of profiles) {
@@ -525,6 +536,7 @@ export function customerListCsv(profiles: CustomerProfile[]): string {
         rupees(profile.totalDiscountPaise),
         profile.lastPurchaseAt,
         profile.lastPaymentAt,
+        rupees(profile.purchases.reduce((sum, row) => sum + (row.advanceAppliedPaise ?? 0), 0)),
       ])
     )
   }

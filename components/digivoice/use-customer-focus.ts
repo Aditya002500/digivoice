@@ -14,7 +14,7 @@ export function useCustomerFocus() {
   const pending = React.useRef<{ token: number; finish: (ok: boolean) => void } | null>(null)
   const read = React.useCallback(() => {
     const state = getWorkspaceSnapshot()
-    return { state, profiles: buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers) }
+    return { state, profiles: buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications) }
   }, [getWorkspaceSnapshot])
   const open = React.useCallback(async (selector: CustomerSelector) => {
     const { state, profiles } = read()

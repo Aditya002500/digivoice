@@ -384,7 +384,7 @@ export async function ragTurn(input: {
   state: AppState
   shared: boolean
 }): Promise<AssistantResponse | null> {
-  if (ragDisabled) return null
+  if (ragDisabled || (!input.shared && input.state.customerAdvanceApplications?.length)) return null
   try {
     const response = await fetch("/api/digi-ai/ask", {
       method: "POST",

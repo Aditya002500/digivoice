@@ -86,6 +86,7 @@ export interface RagShopState {
   orders: Order[]
   invoices: Invoice[]
   payments: Payment[]
+  customerAdvanceApplications?: { invoiceId: string; amountPaise: number }[]
   tasks: PriorityTask[]
 }
 
@@ -156,7 +157,7 @@ export function emptyRagState(): RagShopState {
  * normalized for older records, but every array is shape-checked and capped so
  * a malformed public request cannot exhaust memory or crash the route.
  */
-export function ragStateFromSnapshot(value: unknown): RagShopState | null {
+export function ragStateFromSnapshot(value: unknown, includeSavedApplications = false): RagShopState | null {
   if (!isRecord(value)) return null
   const shop = value.shop
   if (
@@ -237,12 +238,20 @@ export function ragStateFromSnapshot(value: unknown): RagShopState | null {
     voiceLogs: [],
     dailySales: [],
   })
+  // Only trust allocations read from authenticated workspace storage.
+  const applicationRows = includeSavedApplications ? value.customerAdvanceApplications : undefined
+  const customerAdvanceApplications = Array.isArray(applicationRows) ? applicationRows
+    .filter((row): row is { invoiceId: string; amountPaise: number } =>
+      isRecord(row) && typeof row.invoiceId === "string" && typeof row.amountPaise === "number" &&
+      Number.isSafeInteger(row.amountPaise) && row.amountPaise > 0)
+    .map(({ invoiceId, amountPaise }) => ({ invoiceId, amountPaise })) : undefined
   return {
     shop: normalized.shop,
     products: normalized.products,
     orders: normalized.orders,
     invoices: normalized.invoices,
     payments: normalized.payments,
+    ...(customerAdvanceApplications ? { customerAdvanceApplications } : {}),
     tasks: normalized.tasks,
   }
 }
@@ -319,7 +328,7 @@ function summaryDocument(
   const averageBillPaise = sales.length
     ? Math.round(revenuePaise / sales.length)
     : 0
-  const balances = customerBalances(state.invoices, state.payments)
+  const balances = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
   const duesPaise = balances.reduce(
     (sum, balance) => sum + Math.max(0, balance.outstandingPaise),
     0
@@ -383,7 +392,7 @@ function inventoryDocument(state: RagShopState): RagDocument {
     ["DRAFT", "ON_HOLD", "PENDING", "READY"].includes(order.status)
   )
   const openTasks = state.tasks.filter((task) => !task.done)
-  const dues = customerBalances(state.invoices, state.payments).filter(
+  const dues = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications).filter(
     (balance) => balance.outstandingPaise > 0
   )
 
@@ -442,7 +451,7 @@ function methodTotals(payments: Payment[]) {
 }
 
 function insightDocuments(state: RagShopState, now: number): RagDocument[] {
-  const balances = customerBalances(state.invoices, state.payments)
+  const balances = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
   const dues = balances.filter((balance) => balance.outstandingPaise > 0)
   const duesTotal = dues.reduce(
     (sum, balance) => sum + balance.outstandingPaise,
@@ -661,11 +670,11 @@ function productDocuments(state: RagShopState): RagDocument[] {
 
 function customerDocuments(state: RagShopState): RagDocument[] {
   const profiles = new Map(
-    buildCustomerProfiles(state.invoices, state.payments, state.orders).map(
+    buildCustomerProfiles(state.invoices, state.payments, state.orders, undefined, state.customerAdvanceApplications).map(
       (profile) => [profile.key, profile]
     )
   )
-  return customerBalances(state.invoices, state.payments)
+  return customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
     .sort((a, b) => {
       if (b.outstandingPaise !== a.outstandingPaise) {
         return b.outstandingPaise - a.outstandingPaise
@@ -994,7 +1003,7 @@ function entityBoosts(state: RagShopState, query: string) {
     }
   }
 
-  for (const balance of customerBalances(state.invoices, state.payments)) {
+  for (const balance of customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)) {
     const name = normalizePhrase(balance.name)
     if (name.length > 1 && normalizedQuery.includes(name)) {
       add(`customer:${balance.key}`, 4)

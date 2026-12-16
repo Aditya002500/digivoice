@@ -451,7 +451,7 @@ function PaymentsPanel() {
   const [amount, setAmount] = React.useState("")
   const [method, setMethod] = React.useState<PaymentMethod>("cash")
   const [note, setNote] = React.useState("")
-  const balances = customerBalances(state.invoices, state.payments)
+  const balances = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
   const outstanding = balances.filter((entry) => entry.outstandingPaise > 0)
 
   return (

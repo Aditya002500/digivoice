@@ -8,6 +8,7 @@ import {
   formatQty,
   qtyLabel,
   invoiceDues,
+  invoiceAdvanceTotals,
   netInvoice,
   customerKey,
   computeBill,
@@ -178,8 +179,9 @@ export function PaymentFields({
 
 export function Settlement({ bill }: { bill: Invoice }) {
   const { state, transact } = useDigiVoice()
-  const due = invoiceDues(state.invoices, state.payments).get(bill.id)!
+  const due = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(bill.id)!
   const net = netInvoice(bill)
+  const applied = invoiceAdvanceTotals(state.customerAdvanceApplications).get(bill.id) ?? 0
   const [ids, setIds] = React.useState<string[]>([])
   const credit = computeBill(
     net.items.filter((i) => ids.includes(i.id)),
@@ -192,14 +194,15 @@ export function Settlement({ bill }: { bill: Invoice }) {
         (!net.items.length
           ? "Returned"
           : due <= 0
-            ? "Paid"
+            ? applied > 0 ? "Settled" : "Paid"
             : formatINR(due) + " due")
       }
       open
     >
       <p>
         {bill.number} · Net billed {formatINR(net.totalPaise)} · Received{" "}
-        {formatINR(net.totalPaise - due)}
+        {formatINR(net.totalPaise - due - applied)}
+        {applied > 0 && " · Applied advance " + formatINR(applied)}
       </p>
       {due > 0 && (
         <form
@@ -225,7 +228,8 @@ export function Settlement({ bill }: { bill: Invoice }) {
           </ActionButton>
         </form>
       )}
-      {net.items.length > 0 && (
+      {applied > 0 && <p>Returns are unavailable for this invoice until advance reversal is supported.</p>}
+      {net.items.length > 0 && applied === 0 && (
         <details>
           <summary className="cursor-pointer font-medium">
             Return items &amp; refund
@@ -589,7 +593,7 @@ export function MessageOrders() {
     [text, setText] = React.useState("")
   const [preview, setPreview] = React.useState<Order>(),
     [busy, setBusy] = React.useState(false)
-  const dues = invoiceDues(state.invoices, state.payments)
+  const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
   return (
     <Drawer title="WhatsApp orders & deliveries">
       <form

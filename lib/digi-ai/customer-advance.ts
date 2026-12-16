@@ -1,7 +1,8 @@
-import { formatINR } from "../digivoice/billing"
+import { customerKey, formatINR, invoiceDues, paymentOwnerResolver } from "../digivoice/billing"
 import { buildCustomerProfiles, type CustomerProfile } from "../digivoice/customer-360"
-import type { AppState, CustomerAdvance } from "../digivoice/types"
+import type { AppState, CustomerAdvance, CustomerAdvanceApplication } from "../digivoice/types"
 import { findCustomerForNavigation } from "./customer-navigation"
+import { findInvoiceForNavigation } from "./invoice-navigation"
 import { dateKeyInIst } from "./periods"
 import { normalizeExactCustomerPhone } from "./resolve"
 import { stripWakePhrase } from "./wake"
@@ -28,7 +29,7 @@ export function parseCustomerAdvance(raw: string): AdvanceInput | { message: str
   return { phone, amountPaise, method: matched[4].toLowerCase() as AdvanceInput["method"], reference }
 }
 
-function lookup(state: AppState, phone: string, profiles = buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers)) {
+function lookup(state: AppState, phone: string, profiles = buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications)) {
   return findCustomerForNavigation(state, profiles, { kind: "phone", value: phone })
 }
 
@@ -38,9 +39,11 @@ export function availableCustomerAdvance(state: AppState, profile: CustomerProfi
   if (!phone) return null
   const verified = lookup(state, phone, profiles).profile
   if (!verified || verified.key !== profile.key || exactName(verified.name) !== exactName(profile.name)) return null
-  const total = (state.customerAdvances ?? []).reduce((sum, entry) =>
-    entry.phone === phone && exactName(entry.customerName) === exactName(profile.name) ? sum + entry.amountPaise : sum, 0)
-  return Number.isSafeInteger(total) && total >= 0 ? total : null
+  const matches = (entry: { phone: string; customerName: string }) =>
+    entry.phone === phone && exactName(entry.customerName) === exactName(profile.name)
+  const deposits = (state.customerAdvances ?? []).reduce((sum, entry) => matches(entry) ? sum + entry.amountPaise : sum, 0)
+  const applied = (state.customerAdvanceApplications ?? []).reduce((sum, entry) => matches(entry) ? sum + entry.amountPaise : sum, 0)
+  return Number.isSafeInteger(deposits) && Number.isSafeInteger(applied) && deposits >= applied ? deposits - applied : null
 }
 
 export function isCustomerAdvance(entry: unknown): entry is CustomerAdvance {
@@ -65,6 +68,7 @@ export function appendCustomerAdvance(state: AppState, entry: CustomerAdvance): 
   if (match.profile.name !== entry.customerName) throw Error("Customer details changed. Review the advance again.")
   const entries = state.customerAdvances ?? []
   if (entries.some(row => row.id === entry.id || row.reference === entry.reference) ||
+      state.customerAdvanceApplications?.some(row => row.id === entry.id) ||
       state.payments.some(row => row.id === entry.id || row.reference?.trim().toUpperCase() === entry.reference))
     throw Error("Payment reference already recorded.")
   const balance = availableCustomerAdvance(state, match.profile)
@@ -90,3 +94,103 @@ export function prepareCustomerAdvance(state: AppState, input: AdvanceInput, id:
   }
 }
 export type CustomerAdvanceReview = ReturnType<typeof prepareCustomerAdvance>
+
+type ApplyInput = { invoiceNumber: string; amountPaise: number }
+const applySyntax = "Use: Apply advance of ₹100.25 to invoice INV-20261216-0001. Specify an amount and the full invoice number."
+const invoiceNumberPattern = /^(?=.{3,56}$)(?=.*\d)[A-Z0-9]+(?:-[A-Z0-9]+)+$/
+
+export function parseAdvanceApplication(raw: string): ApplyInput | { message: string } | null {
+  const text = stripWakePhrase(raw).trim().replace(/[०-९]/g, d => String(d.charCodeAt(0) - 0x966))
+  if (!/^(?:please\s+)?(?:apply|use)\b[^\r\n]*\badvances?\b/iu.test(text)) return null
+  const matched = /^(?:please\s+)?(?:apply|use)\s+(?:(?:an?|customer)\s+)?advance\s+(?:of\s+)?₹?\s*(\d{1,9})(?:\.(\d{1,2}))?\s+to\s+invoice(?:\s+number)?\s+([a-z0-9-]+)[.!]?$/i.exec(text)
+  if (!matched) return { message: applySyntax }
+  const amountPaise = Number(matched[1]) * 100 + Number((matched[2] ?? "").padEnd(2, "0"))
+  const invoiceNumber = matched[3].toUpperCase()
+  if (!amountPaise || amountPaise > maxPaise || !invoiceNumberPattern.test(invoiceNumber))
+    return { message: applySyntax }
+  return { invoiceNumber, amountPaise }
+}
+
+export function isAdvanceApplication(value: unknown): value is CustomerAdvanceApplication {
+  if (!value || typeof value !== "object") return false
+  const row = value as CustomerAdvanceApplication
+  const keys = ["id", "invoiceId", "phone", "customerName", "amountPaise", "createdAt"]
+  const at = typeof row.createdAt === "string" ? Date.parse(row.createdAt) : NaN
+  return Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row, key)) &&
+    typeof row.id === "string" && receiptId.test(row.id) &&
+    typeof row.invoiceId === "string" && row.invoiceId.trim().length > 0 && row.invoiceId.length <= 200 &&
+    typeof row.phone === "string" && /^\d{10}$/.test(row.phone) &&
+    typeof row.customerName === "string" && Boolean(row.customerName.trim()) && row.customerName.length <= 300 &&
+    Number.isSafeInteger(row.amountPaise) && row.amountPaise > 0 && row.amountPaise <= maxPaise &&
+    Number.isFinite(at) && new Date(at).toISOString() === row.createdAt
+}
+
+export function advanceLegacyCustomerKeys(state: AppState) {
+  const resolve = paymentOwnerResolver(state.invoices)
+  const keys = new Set<string>()
+  for (const payment of state.payments) {
+    const { invoiceId, customer } = resolve(payment)
+    if (!invoiceId) keys.add(customerKey(customer.customerName, customer.customerPhone))
+  }
+  return keys
+}
+
+export function appendAdvanceApplication(state: AppState, entry: CustomerAdvanceApplication): AppState {
+  if (!isAdvanceApplication(entry)) throw Error("Invalid advance application.")
+  const entries = state.customerAdvanceApplications ?? []
+  if (entries.some(row => row.id === entry.id) || state.customerAdvances?.some(row => row.id === entry.id) ||
+      state.payments.some(row => row.id === entry.id))
+    throw Error("This advance application has already been recorded.")
+  const invoices = state.invoices.filter(row => row.id === entry.invoiceId)
+  const invoice = invoices[0]
+  if (invoices.length !== 1 || !invoiceNumberPattern.test(invoice?.number.toUpperCase() ?? "") ||
+      findInvoiceForNavigation(state.invoices, invoice.number).record?.id !== entry.invoiceId)
+    throw Error("The exact invoice could not be verified.")
+  const orders = state.orders.filter(row => row.id === invoice.orderId)
+  if (orders.length !== 1 || orders[0].invoiceId !== invoice.id || orders[0].status !== "FINALIZED" ||
+      normalizeExactCustomerPhone(orders[0].customerPhone ?? "") !== entry.phone ||
+      exactName(orders[0].customerName) !== exactName(invoice.customerName))
+    throw Error("The finalized sale could not be verified.")
+  const match = lookup(state, entry.phone)
+  if (!match.profile) throw Error(match.error)
+  if (entry.phone !== normalizeExactCustomerPhone(invoice.customerPhone ?? "") ||
+      entry.customerName !== invoice.customerName || exactName(match.profile.name) !== exactName(entry.customerName))
+    throw Error("Invoice and advance customer details do not match.")
+  const when = Date.parse(entry.createdAt)
+  const saleTime = Date.parse(invoice.createdAt)
+  if (!Number.isFinite(saleTime) || when < saleTime ||
+      [...(state.customerAdvances ?? []), ...entries].some(row =>
+        row.phone === entry.phone && exactName(row.customerName) === exactName(entry.customerName) && when < Date.parse(row.createdAt)))
+    throw Error("The advance or invoice date changed. Review the application again.")
+  if (advanceLegacyCustomerKeys(state).has(customerKey(entry.customerName, entry.phone)))
+    throw Error("This customer has older unlinked receipts. Check the ledger before using an advance.")
+  const balance = availableCustomerAdvance(state, match.profile)
+  const due = invoiceDues(state.invoices, state.payments, entries).get(invoice.id)
+  if (balance === null || due === undefined || !Number.isSafeInteger(due))
+    throw Error("Could not verify the advance balance and invoice due.")
+  if (entry.amountPaise > balance) throw Error("Not enough available recorded advance.")
+  if (entry.amountPaise > due) throw Error("The amount is more than the invoice’s outstanding balance.")
+  return { ...state, customerAdvanceApplications: [...entries, entry] }
+}
+
+export function prepareAdvanceApplication(state: AppState, input: ApplyInput, id: string, now: number) {
+  const match = findInvoiceForNavigation(state.invoices, input.invoiceNumber)
+  if (!match.record) throw Error(match.error)
+  const invoice = match.record
+  const phone = normalizeExactCustomerPhone(invoice.customerPhone ?? "")
+  if (!phone) throw Error("The invoice must have an exact full customer phone number.")
+  const entry: CustomerAdvanceApplication = {
+    id, invoiceId: invoice.id, phone, customerName: invoice.customerName,
+    amountPaise: input.amountPaise, createdAt: new Date(now).toISOString(),
+  }
+  const candidate = appendAdvanceApplication(state, entry)
+  const profile = lookup(candidate, phone).profile!
+  const balance = availableCustomerAdvance(candidate, profile)!
+  const due = invoiceDues(candidate.invoices, candidate.payments, candidate.customerAdvanceApplications).get(invoice.id)!
+  return {
+    entry,
+    istDay: dateKeyInIst(entry.createdAt),
+    summary: `Apply ${formatINR(entry.amountPaise)} from the recorded advance to ${invoice.number} · ${invoice.customerName} · ${phone}\nRemaining invoice due: ${formatINR(due)} · Available recorded advance: ${formatINR(balance)}. No new payment or money transfer. Returns on this invoice will be unavailable until advance reversal is supported.`,
+  }
+}
+export type AdvanceApplicationReview = ReturnType<typeof prepareAdvanceApplication>

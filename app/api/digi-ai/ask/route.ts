@@ -124,7 +124,7 @@ export async function POST(request: Request) {
         (await inShop(owner, async (sql) => {
           const [row] =
             await sql`SELECT snapshot FROM digivoice_workspace WHERE id = 1`
-          return row ? ragStateFromSnapshot(row.snapshot) : null
+          return row ? ragStateFromSnapshot(row.snapshot, true) : null
         })) ?? emptyRagState()
     } catch (error) {
       return storageFailure(error)

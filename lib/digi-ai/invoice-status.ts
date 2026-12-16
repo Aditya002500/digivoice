@@ -2,6 +2,7 @@ import {
   customerKey,
   formatINR,
   invoiceDues,
+  invoiceAdvanceTotals,
   netInvoice,
 } from "../digivoice/billing"
 import type { AppState, Invoice } from "../digivoice/types"
@@ -101,11 +102,12 @@ function readInvoiceStatusByNumber(target: string, state: AppState): InvoiceStat
   let balance: number | undefined
   try {
     net = netInvoice(invoice)
-    balance = invoiceDues(state.invoices, state.payments).get(invoice.id)
+    balance = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(invoice.id)
   } catch {
     return unavailable
   }
-  const received = balance === undefined ? NaN : net.totalPaise - balance
+  const applied = invoiceAdvanceTotals(state.customerAdvanceApplications).get(invoice.id) ?? 0
+  const received = balance === undefined ? NaN : net.totalPaise - balance - applied
   const credit = invoice.totalPaise - net.totalPaise
   if (
     balance === undefined ||
@@ -122,16 +124,16 @@ function readInvoiceStatusByNumber(target: string, state: AppState): InvoiceStat
     ? ["returned in full", "poora return hua", "पूरा वापस किया गया"]
     : balance <= 0
       ? ["settled", "poora hisaab ho gaya", "हिसाब पूरा हुआ"]
-      : received > 0
+      : received + applied > 0
         ? ["partially paid", "kuch payment hui", "आंशिक भुगतान हुआ"]
         : ["unpaid", "abhi payment nahi hui", "भुगतान बाकी है"]
   const money = formatINR
   const due = money(Math.max(balance, 0))
   return {
     text: [
-      `Invoice ${invoice.number} for ${invoice.customerName}: ${status[0]}. Issued total ${money(invoice.totalPaise)} including ${money(invoice.taxPaise)} tax; credits ${money(credit)}, net billed ${money(net.totalPaise)}, payments recorded ${money(received)}, outstanding ${due}.`,
-      `${invoice.customerName} ka invoice ${invoice.number}: ${status[1]}. Jaari total ${money(invoice.totalPaise)} (${money(invoice.taxPaise)} tax samet), credit ${money(credit)}, net bill ${money(net.totalPaise)}, darj payment ${money(received)}, baaki ${due}.`,
-      `${invoice.customerName} का बिल ${invoice.number}: ${status[2]}। जारी कुल ${money(invoice.totalPaise)} (${money(invoice.taxPaise)} कर सहित), क्रेडिट ${money(credit)}, शुद्ध बिल ${money(net.totalPaise)}, दर्ज भुगतान ${money(received)}, बकाया ${due}।`,
+      `Invoice ${invoice.number} for ${invoice.customerName}: ${status[0]}. Issued total ${money(invoice.totalPaise)} including ${money(invoice.taxPaise)} tax; credits ${money(credit)}, net billed ${money(net.totalPaise)}, payments recorded ${money(received)}${applied ? ", advance applied " + money(applied) : ""}, outstanding ${due}.`,
+      `${invoice.customerName} ka invoice ${invoice.number}: ${status[1]}. Jaari total ${money(invoice.totalPaise)} (${money(invoice.taxPaise)} tax samet), credit ${money(credit)}, net bill ${money(net.totalPaise)}, darj payment ${money(received)}${applied ? ", advance lagaya " + money(applied) : ""}, baaki ${due}.`,
+      `${invoice.customerName} का बिल ${invoice.number}: ${status[2]}। जारी कुल ${money(invoice.totalPaise)} (${money(invoice.taxPaise)} कर सहित), क्रेडिट ${money(credit)}, शुद्ध बिल ${money(net.totalPaise)}, दर्ज भुगतान ${money(received)}${applied ? ", अग्रिम समायोजन " + money(applied) : ""}, बकाया ${due}।`,
     ],
     invoiceId: invoice.id,
     customerKey: customerKey(invoice.customerName, invoice.customerPhone),

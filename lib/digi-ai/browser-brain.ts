@@ -170,7 +170,7 @@ export function buildShopContext(state: AppState, shared: boolean) {
   const low = state.products
     .filter((product) => lowStock(product))
     .slice(0, 6)
-  const balances = customerBalances(state.invoices, state.payments)
+  const balances = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
     .filter((balance) => balance.outstandingPaise > 0)
     .slice(0, 4)
   const orders = [...state.orders]

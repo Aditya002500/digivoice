@@ -225,7 +225,7 @@ export async function POST(request: Request) {
     }
 
     const next = outcome.state
-    if (state.products.length || (state.stockChanges?.length ?? 0) > 0 || (state.customerAdvances?.length ?? 0) > 0) {
+    if (state.products.length || (state.stockChanges?.length ?? 0) > 0 || (state.customerAdvances?.length ?? 0) > 0 || (state.customerAdvanceApplications?.length ?? 0) > 0) {
       validateRetail(next, state)
     }
     const saved =

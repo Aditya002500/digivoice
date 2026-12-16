@@ -376,7 +376,7 @@ function CustomerDetail({
       {advancePaise !== null && (
         <section className="mt-2" aria-label="Customer advances">
           {metric("Available recorded advance", formatINR(advancePaise),
-            "Separate from invoice payments and dues. Cannot be applied to an invoice yet.")}
+            "Use Digi to apply this balance to a specific invoice. This won’t create a new payment.")}
         </section>
       )}
       {profile.openOrders.length ? (
@@ -554,6 +554,7 @@ function PurchaseCard({ purchase }: { purchase: CustomerPurchase }) {
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-border/50 pt-1.5 text-[11px]">
         <span className="text-muted-foreground">
           Total {formatINR(purchase.totalPaise)}
+          {purchase.advanceAppliedPaise ? " · advance applied " + formatINR(purchase.advanceAppliedPaise) : ""}
           {purchase.discountPaise > 0
             ? ` · discount ${formatINR(purchase.discountPaise)} (${purchase.discountPercent.toFixed(1)}%)`
             : ""}
@@ -568,7 +569,7 @@ function PurchaseCard({ purchase }: { purchase: CustomerPurchase }) {
         >
           {purchase.outstandingPaise > 0
             ? `${formatINR(purchase.outstandingPaise)} unpaid`
-            : "Paid"}
+            : purchase.advanceAppliedPaise ? "Settled" : "Paid"}
         </span>
       </div>
     </div>

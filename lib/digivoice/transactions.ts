@@ -307,7 +307,7 @@ export function collect(
   via: Payment["createdVia"] = "manual",
   at = new Date().toISOString()
 ) {
-  const dues = invoiceDues(state.invoices, state.payments)
+  const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
   const bills = state.invoices
     .filter(
       (i) =>
@@ -446,6 +446,7 @@ export function returnQuantity(
   state: AppState, invoiceId: string, itemId: string, baseUnits: number, reason: string, method: PaymentMethod,
   options: { at: string; via: Payment["createdVia"] }
 ) {
+  assertReturnEligible(state, invoiceId)
   const bills = state.invoices.filter(invoice => invoice.id === invoiceId)
   const bill = bills[0]
   const lines = bill?.items.filter(item => item.id === itemId)
@@ -496,7 +497,7 @@ export function returnQuantity(
   const updated = { ...bill, credits: [...(bill.credits ?? []), credit] }
   const net = netInvoice(updated)
   credit.amountPaise = netInvoice(bill).totalPaise - net.totalPaise
-  const due = invoiceDues(state.invoices, state.payments).get(bill.id)
+  const due = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(bill.id)
   if (due === undefined || !Number.isSafeInteger(due) ||
       !Number.isSafeInteger(credit.amountPaise) || credit.amountPaise < 0) throw Error("Unable to validate the return amount.")
   credit.refundPaise = Math.max(0, credit.amountPaise - Math.max(0, due))
@@ -526,6 +527,11 @@ export function returnQuantity(
   }
 }
 
+export function assertReturnEligible(state: AppState, invoiceId: string) {
+  if (state.customerAdvanceApplications?.some(row => row.invoiceId === invoiceId))
+    throw Error("Returns on invoices with applied advances are not supported yet.")
+}
+
 export function returnLines(
   state: AppState,
   invoiceId: string,
@@ -534,6 +540,7 @@ export function returnLines(
   method: PaymentMethod,
   options?: { at: string; via: Payment["createdVia"] }
 ) {
+  assertReturnEligible(state, invoiceId)
   const bill = state.invoices.find((i) => i.id === invoiceId)
   if (!bill || !reason.trim() || !PAYMENT_METHODS.includes(method))
     throw Error("Check return details.")
@@ -547,7 +554,7 @@ export function returnLines(
   const refundPaise = Math.max(
     0,
     amountPaise -
-      Math.max(0, invoiceDues(state.invoices, state.payments).get(invoiceId)!)
+      Math.max(0, invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications).get(invoiceId)!)
   )
   if (
     refundPaise &&

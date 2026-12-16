@@ -306,7 +306,7 @@ export function resolveExactCustomerReport(
   const english = detectLanguage(text) === "English"
   const selector = target
     .replace(/(?:फोन|मोबाइल)(?:\s+नं?बर)*/gu, "phone")
-  const profiles = buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers)
+  const profiles = buildCustomerProfiles(state.invoices, state.payments, state.orders, state.customers, state.customerAdvanceApplications)
   const selected = reportCustomer(
     state, `Show ${history ? "purchase history" : "dues"} for ${selector}`, profiles, selector
   )
@@ -353,7 +353,7 @@ export function resolveBrowserRead(
     state.invoices,
     state.payments,
     state.orders,
-    state.customers
+    state.customers, state.customerAdvanceApplications
   )
   const selected = reportCustomer(state, text, profiles)
   if (selected.kind === "ambiguous" || selected.kind === "missing") {
@@ -369,7 +369,7 @@ export function resolveBrowserRead(
     const low = state.products.filter(
       (product) => lowStock(product)
     ).length
-    const dues = customerBalances(state.invoices, state.payments)
+    const dues = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
       .filter((balance) => balance.outstandingPaise > 0)
       .reduce((sum, balance) => sum + balance.outstandingPaise, 0)
     return {
@@ -442,7 +442,7 @@ export function resolveBrowserRead(
     /\b(?:kitne|how many)\s+(?:customers?|grahak|buyers?)\b/i.test(text) &&
     !/\b(?:due|dues|baaki|baki|udhaar|outstanding|owe|owes)\b/i.test(text)
   ) {
-    const count = customerBalances(state.invoices, state.payments).length
+    const count = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications).length
     return {
       message: english
         ? `The shop has ${count} customers on record.`
@@ -901,7 +901,7 @@ export function resolveBrowserRead(
   ) {
     const requested = Number(text.match(/\btop\s*(\d+)\b/i)?.[1] ?? 3)
     const limit = Math.min(Math.max(requested, 1), 5)
-    const top = customerBalances(state.invoices, state.payments)
+    const top = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications)
       .filter((balance) => balance.billedPaise > 0)
       .sort((a, b) => b.billedPaise - a.billedPaise)
       .slice(0, limit)
@@ -1114,7 +1114,7 @@ export function resolveBrowserRead(
   if (
     DUES_QUERY.test(text)
   ) {
-    const balances = customerBalances(state.invoices, state.payments).filter(
+    const balances = customerBalances(state.invoices, state.payments, state.customerAdvanceApplications).filter(
       (balance) => balance.outstandingPaise > 0
     )
     if (profile && customer) {

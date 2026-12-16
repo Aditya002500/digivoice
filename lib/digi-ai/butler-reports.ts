@@ -69,7 +69,7 @@ export function shopReports(
       state.invoices,
       state.payments,
       state.orders,
-      state.customers
+      state.customers, state.customerAdvanceApplications
     )
   const rank = (entries: string[], labels: Localized) => ({
     text: labels.map(
@@ -213,7 +213,7 @@ export function shopReports(
       )
     }
     case "dailyCredit": {
-      const dues = invoiceDues(state.invoices, state.payments)
+      const dues = invoiceDues(state.invoices, state.payments, state.customerAdvanceApplications)
       const amount = money(
         sum(invoicesToday, (i) => Math.max(0, dues.get(i.id)!))
       )

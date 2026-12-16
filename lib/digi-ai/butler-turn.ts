@@ -351,7 +351,7 @@ export function planButlerTurn(
       state.invoices,
       state.payments,
       state.orders,
-      state.customers
+      state.customers, state.customerAdvanceApplications
     )
   const requestedCustomer = entities.customer ?? ""
   const opening =

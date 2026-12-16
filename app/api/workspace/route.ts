@@ -17,6 +17,8 @@ import {
 function supportsLedger(request: Request, ...states: (AppState | undefined)[]) {
   const version = request.headers.get(RETAIL_LEDGER_HEADER)
   if (version === RETAIL_LEDGER_VERSION) return true
+  if (states.some(state => Array.isArray(state?.customerAdvanceApplications) && state.customerAdvanceApplications.length)) return false
+  if (version === "3") return true
   if (states.some(state => Array.isArray(state?.customerAdvances) && state.customerAdvances.length)) return false
   return version === "2" || !states.some(containsQuantityCredits)
 }
@@ -207,7 +209,10 @@ export async function PUT(request: Request) {
         }
       }
       validateRetail(next, prior)
-      for (const entry of (next.customerAdvances ?? []).slice(prior?.customerAdvances?.length ?? 0)) {
+      for (const entry of [
+        ...(next.customerAdvances ?? []).slice(prior?.customerAdvances?.length ?? 0),
+        ...(next.customerAdvanceApplications ?? []).slice(prior?.customerAdvanceApplications?.length ?? 0),
+      ]) {
         const recordedAt = Date.parse(entry.createdAt)
         if (Math.abs(serverNow - recordedAt) > 300000 ||
             dateKeyInIst(new Date(serverNow)) !== dateKeyInIst(entry.createdAt)) throw Error()

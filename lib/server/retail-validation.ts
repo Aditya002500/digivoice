@@ -1,4 +1,4 @@
-import { appendCustomerAdvance, isCustomerAdvance } from "../digi-ai/customer-advance"
+import { advanceLegacyCustomerKeys, appendAdvanceApplication, appendCustomerAdvance, isAdvanceApplication, isCustomerAdvance } from "../digi-ai/customer-advance"
 import { dateKeyInIst } from "../digi-ai/periods"
 import { isDeepStrictEqual as equal } from "node:util"
 import {
@@ -107,6 +107,46 @@ function validateAdvanceWrite(next: AppState, prior?: AppState) {
   return true
 }
 
+/** Internal allocations are append-only and cannot create or stand in for a receipt. */
+function validateApplicationWrite(next: AppState, prior?: AppState) {
+  const fail = (): never => { throw Error("Inconsistent advance application ledger") }
+  if (next.customerAdvanceApplications !== undefined && !Array.isArray(next.customerAdvanceApplications)) return fail()
+  const entries = next.customerAdvanceApplications ?? []
+  const previous = prior?.customerAdvanceApplications ?? []
+  if (!equal(entries.slice(0, previous.length), previous)) return fail()
+  if (!entries.length) return false
+  const ids = new Set([
+    ...next.payments.map(row => row.id),
+    ...(next.customerAdvances ?? []).map(row => row.id),
+  ])
+  if (entries.some(row => !isAdvanceApplication(row))) return fail()
+  const dues = invoiceDues(next.invoices, next.payments, entries)
+  const byInvoice = new Map(next.invoices.map(row => [row.id, row]))
+  const priorInvoices = new Map(prior?.invoices.map(row => [row.id, row]))
+  const existingPayments = new Set(prior?.payments.map(row => row.id))
+  const newRefunds = new Set(next.payments.filter(row => row.refundFor && !existingPayments.has(row.id)).map(row => row.invoiceId))
+  const legacyCustomers = advanceLegacyCustomerKeys(next)
+  const checked = new Set<string>()
+  for (const row of entries) {
+    if (ids.has(row.id)) return fail()
+    ids.add(row.id)
+    if (checked.has(row.invoiceId)) continue
+    checked.add(row.invoiceId)
+    const invoice = byInvoice.get(row.invoiceId)
+    const old = priorInvoices.get(row.invoiceId)
+    const remaining = dues.get(row.invoiceId)
+    if (!invoice || !old || remaining === undefined || !Number.isSafeInteger(remaining) || remaining < 0 ||
+        !equal(invoice.credits ?? [], old.credits ?? []) ||
+        invoice.customerName !== old.customerName || invoice.customerPhone !== old.customerPhone ||
+        legacyCustomers.has(customerKey(row.customerName, row.phone)) || newRefunds.has(row.invoiceId)) return fail()
+  }
+  if (entries.length === previous.length) return false
+  if (!prior || entries.length !== previous.length + 1) return fail()
+  const expected = appendAdvanceApplication(prior, entries[previous.length])
+  if (!equal(committedRetailSnapshot(next), committedRetailSnapshot(expected))) return fail()
+  return true
+}
+
 /** Validate append-only receipts and credit notes on optimistic snapshot saves. */
 export function validateRetail(next: AppState, prior?: AppState) {
   const check = (ok: unknown) => {
@@ -120,7 +160,7 @@ export function validateRetail(next: AppState, prior?: AppState) {
     const invoice = next.invoices.find(row => row.id === order.invoiceId && row.orderId === order.id)
     check(order.status === "FINALIZED" && invoice && equal(jsonValue(netInvoice(invoice).items), jsonValue(order.items)))
   }
-  if (validateAdvanceWrite(next, prior) || validateQuantityWrite(next, prior)) return
+  if (validateApplicationWrite(next, prior) || validateAdvanceWrite(next, prior) || validateQuantityWrite(next, prior)) return
   const changes = next.stockChanges ?? []
   const previous = prior?.stockChanges ?? []
   check(equal(changes.slice(0, previous.length), previous))
@@ -130,8 +170,8 @@ export function validateRetail(next: AppState, prior?: AppState) {
   const oldPayments = new Map(prior?.payments.map((p) => [p.id, p]))
   const payments = new Map(next.payments.map((p) => [p.id, p]))
   for (const [id, p] of oldPayments) check(equal(payments.get(id), p))
-  const dues = invoiceDues(next.invoices, next.payments)
-  const before = invoiceDues(prior?.invoices ?? [], prior?.payments ?? [])
+  const dues = invoiceDues(next.invoices, next.payments, next.customerAdvanceApplications)
+  const before = invoiceDues(prior?.invoices ?? [], prior?.payments ?? [], prior?.customerAdvanceApplications)
   const refs = new Map<string, string>()
   for (const p of next.payments) {
     if (p.reference) {

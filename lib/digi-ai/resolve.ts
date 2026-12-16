@@ -229,7 +229,7 @@ function contactMap(state: AppState) {
 
 export function allCustomers(state: AppState): CustomerMatch[] {
   const contacts = contactMap(state)
-  return customerBalances(state.invoices, state.payments).map((balance) => ({
+  return customerBalances(state.invoices, state.payments, state.customerAdvanceApplications).map((balance) => ({
     ...balance,
     email: contacts.emails.get(balance.key),
     lastInvoiceNumber: contacts.lastInvoice.get(balance.key)?.number,
