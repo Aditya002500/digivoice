@@ -122,7 +122,11 @@ export interface Product {
 }
 
 export interface OrderItem {
-  allocations?: { code?: string; quantity: number; costPaise?: number }[]
+  allocations?: { code?: string; quantity: number; costPaise?: number; made?: string; expiry?: string }[]
+  /** Frozen unit for the quantities in allocations, on newly issued invoices. */
+  allocationStockUnit?: Unit
+  /** Derived only on finalized remaining lines, never on an issued invoice or cart. */
+  returnTotals?: { subtotalPaise: number; discountPaise: number; taxPaise: number; totalPaise: number }
   soldCostPaise?: number
   id: string
   productId?: string
@@ -180,12 +184,17 @@ export interface Order {
   invoiceId?: string
 }
 
+export const RETAIL_LEDGER_HEADER = "X-DigiVoice-Retail-Ledger"
+export const RETAIL_LEDGER_VERSION = "2"
+
 export interface CreditNote {
   id: string
   at: string
   itemIds: string[]
   amountPaise: number
   refundPaise: number
+  /** Present only for quantity credits, measured in g, ml or the smallest count unit. */
+  quantityReturn?: { itemId: string; baseUnits: number; stockUnit: Unit }
   reason: string
 }
 

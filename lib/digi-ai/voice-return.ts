@@ -1,6 +1,6 @@
-import { areUnitsCompatible, formatINR, invoiceDues, netInvoice, qtyLabel } from "../digivoice/billing"
-import { returnLines } from "../digivoice/transactions"
-import { PAYMENT_METHODS, type AppState, type PaymentMethod } from "../digivoice/types"
+import { areUnitsCompatible, formatINR, invoiceDues, netInvoice, physicalUnits, qtyLabel, returnedPhysicalUnits, UNIT_META } from "../digivoice/billing"
+import { returnLines, returnQuantity } from "../digivoice/transactions"
+import { PAYMENT_METHODS, type AppState, type PaymentMethod, type Unit } from "../digivoice/types"
 import { dateKeyInIst } from "./periods"
 import { stripWakePhrase } from "./wake"
 
@@ -10,12 +10,25 @@ type ReturnOperation = {
   product: string
   reason: string
   method: PaymentMethod
+  quantity?: number
+  unit?: Unit
 }
-const guidance = "Give one whole invoice line, exact invoice number, method, and reason. Try “Return item Basmati Rice from invoice INV-123 via cash because damaged.” No partial quantity or standalone refund is supported."
+const guidance = "Give one whole invoice line, exact invoice number, method, and reason. Try “Return item Basmati Rice from invoice INV-123 via cash because damaged.” For a partial return, say “Return 2 units of Basmati Rice from invoice INV-123 via cash because damaged.” Units refer to the original sold unit. No standalone refund is supported."
 
 export function parseVoiceReturn(text: string): ReturnOperation | { message: string } | null {
   const input = stripWakePhrase(text).replace(/\s+/gu, " ").trim()
   if (!/^(?:please )?(?:return(?!\s+(?:to|back)\b)|refund)(?:\b|$)/iu.test(input)) return null
+  const partial = /^(?:please )?return (\d{1,9}(?:\.\d{1,3})?) (unit|units|kg|g|litre|litres|ml|piece|pieces|packet|packets|dozen|box|boxes|bundle|bundles) of (.{1,120}?) from invoice ([\p{L}\p{N}][\p{L}\p{N}-]{0,119}) via (cash|upi|card|other) because (.{1,120})$/iu.exec(input)
+  if (partial) {
+    const [, value, measure, product, invoice, method, reason] = partial
+    const quantity = Number(value)
+    if (!(quantity > 0) || !reason.trim() || /\p{Cc}/u.test(reason)) return { message: guidance }
+    const key = measure.toLowerCase()
+    const unit = ({ litres: "litre", pieces: "piece", packets: "packet", boxes: "box", bundles: "bundle" } as Record<string, Unit>)[key]
+      ?? (key in UNIT_META ? key as Unit : undefined)
+    return { tool: "return_item", invoice, product: product.trim(), reason: reason.trim(),
+      method: method.toLowerCase() as PaymentMethod, quantity, ...(unit && { unit }) }
+  }
   const match = /^(?:please )?return (?:item|line) (.{1,120}?) from invoice ([\p{L}\p{N}][\p{L}\p{N}-]{0,119}) via (cash|upi|card|other) because (.{1,120})$/iu.exec(input)
   if (!match) return { message: guidance }
   const [, productLabel, invoice, methodLabel, reason] = match
@@ -33,7 +46,7 @@ function exact<T>(rows: T[], label: string) {
   return rows[0]
 }
 
-export function prepareWholeLineReturn(state: AppState, op: ReturnOperation, now = Date.now()) {
+export function prepareVoiceReturn(state: AppState, op: ReturnOperation, now = Date.now()) {
   const bill = exact(state.invoices.filter(i => same(i.number, op.invoice)), "that invoice number")
   if (state.invoices.filter(i => i.id === bill.id).length !== 1) throw Error("Multiple matches for that invoice identity.")
   const line = exact(bill.items.filter(i => same(i.name, op.product)), "that exact invoice line")
@@ -44,14 +57,21 @@ export function prepareWholeLineReturn(state: AppState, op: ReturnOperation, now
       !state.products.some(p => p.id === line.productId)) throw Error("The return no longer matches its sale and stock records.")
   const product = exact(state.products.filter(p => p.id === line.productId), "the original product")
   if (!areUnitsCompatible(line.unit, product.stockUnit)) throw Error("The original stock units no longer match.")
-  const allocations = line.allocations?.filter(a => a.code && a.quantity > 0) ?? []
-  if (new Set(allocations.map(a => a.code)).size !== allocations.length ||
-      allocations.some(a => !product.batches?.some(b => b.code === a.code))) throw Error("Restore the original stock batches before returning this line.")
-  if (!Number.isFinite(line.quantity) || line.quantity <= 0 || !Number.isSafeInteger(line.lineTotalPaise)) {
-    throw Error("The invoice line quantity or value is invalid.")
-  }
   const at = new Date(now).toISOString()
-  const next = returnLines(state, bill.id, [line.id], op.reason, op.method, { at, via: "voice" })
+  let requested: number | undefined
+  if (op.quantity === undefined) {
+    const allocations = line.allocations?.filter(a => a.code && a.quantity > 0) ?? []
+    if (new Set(allocations.map(a => a.code)).size !== allocations.length ||
+        allocations.some(a => !product.batches?.some(b => b.code === a.code))) throw Error("Restore the original stock batches before returning this line.")
+    if (returnedPhysicalUnits(bill, line.id)) throw Error("This line was partially returned. Specify the exact remaining quantity.")
+  } else {
+    const unit = op.unit ?? line.unit
+    if (!areUnitsCompatible(unit, line.unit)) throw Error("Use a unit compatible with the original invoice line.")
+    requested = physicalUnits(op.quantity, unit)
+  }
+  const next: AppState = requested === undefined
+    ? returnLines(state, bill.id, [line.id], op.reason, op.method, { at, via: "voice" })
+    : returnQuantity(state, bill.id, line.id, requested, op.reason, op.method, { at, via: "voice" })
   const credit = next.invoices.find(i => i.id === bill.id)?.credits?.at(-1)
   const due = invoiceDues(next.invoices, next.payments).get(bill.id)
   if (!credit || !Number.isSafeInteger(credit.amountPaise) || credit.amountPaise < 0 ||
@@ -63,12 +83,20 @@ export function prepareWholeLineReturn(state: AppState, op: ReturnOperation, now
   }
   const expectedProduct = next.products.find(p => p.id === product.id)!
   const stockMovement = next.stockChanges?.at(-1)
+  const after = next.invoices.find(i => i.id === bill.id)!
+  const returned = returnedPhysicalUnits(after, line.id)
+  const consumed = requested ?? physicalUnits(line.quantity, line.unit)
+  const displayUnit = line.unit === "dozen" && consumed % 12 ? "piece" : line.unit
+  const remaining = physicalUnits(line.quantity, line.unit) - returned
+  const remainingUnit = line.unit === "dozen" && remaining % 12 ? "piece" : line.unit
   return {
     state: next,
     review: {
-      invoiceId: bill.id, lineId: line.id, credit, refund, due, product: expectedProduct, stockMovement,
-      istDay: dateKeyInIst(at),
-      summary: "Return whole line · " + bill.number + " · " + line.name + " (" + qtyLabel(line.quantity, line.unit) + ")\n" +
+      invoiceId: bill.id, lineId: line.id, credit, refund, due, expectedTotal: netInvoice(after).totalPaise, product: expectedProduct, stockMovement,
+      istDay: dateKeyInIst(at), returned,
+      summary: (requested === undefined ? "Return whole line" : "Return quantity") + " · " + bill.number + " · " + line.name +
+        " (" + qtyLabel(consumed / UNIT_META[displayUnit].factor, displayUnit) + ")\n" +
+        (requested === undefined ? "" : "Remaining quantity " + qtyLabel(remaining / UNIT_META[remainingUnit].factor, remainingUnit) + "\n") +
         "Credit " + formatINR(credit.amountPaise) + " · Remaining due " + formatINR(due) + "\n" +
         "Refund to record " + formatINR(credit.refundPaise) + (refund ? " (" + op.method + ")" : "") +
         " · DigiVoice does not send money.",
@@ -78,17 +106,25 @@ export function prepareWholeLineReturn(state: AppState, op: ReturnOperation, now
   }
 }
 
-export type VoiceReturnReview = ReturnType<typeof prepareWholeLineReturn>["review"]
+export const prepareWholeLineReturn = prepareVoiceReturn
+export type VoiceReturnReview = ReturnType<typeof prepareVoiceReturn>["review"]
 export function hasSavedVoiceReturn(state: AppState, review: VoiceReturnReview) {
   const bill = state.invoices.find(i => i.id === review.invoiceId)
   const credit = bill?.credits?.find(c => c.id === review.credit.id)
   const refunds = state.payments.filter(p => p.refundFor === review.credit.id)
   const product = state.products.find(p => p.id === review.product.id)
-  return Boolean(bill && credit &&
+  const expectedLine = bill && netInvoice(bill).items.find(row => row.id === review.lineId)
+  const order = bill && state.orders.find(row => row.id === bill.orderId && row.invoiceId === bill.id)
+  const savedLine = order?.items.find(row => row.id === review.lineId)
+  return Boolean(bill && credit && order?.totalPaise === review.expectedTotal &&
+    expectedLine?.quantity === savedLine?.quantity && expectedLine?.unit === savedLine?.unit &&
     credit.itemIds.length === 1 && credit.itemIds[0] === review.lineId &&
     credit.amountPaise === review.credit.amountPaise && credit.refundPaise === review.credit.refundPaise &&
     credit.reason === review.credit.reason && credit.at === review.credit.at &&
-    !netInvoice(bill).items.some(line => line.id === review.lineId) &&
+    credit.quantityReturn?.baseUnits === review.credit.quantityReturn?.baseUnits &&
+    credit.quantityReturn?.itemId === review.credit.quantityReturn?.itemId &&
+    credit.quantityReturn?.stockUnit === review.credit.quantityReturn?.stockUnit &&
+    returnedPhysicalUnits(bill, review.lineId) === review.returned &&
     invoiceDues(state.invoices, state.payments).get(review.invoiceId) === review.due &&
     (review.refund ? refunds.length === 1 && refunds[0].id === review.refund.id &&
       refunds[0].invoiceId === review.invoiceId && refunds[0].amountPaise === review.refund.amountPaise &&

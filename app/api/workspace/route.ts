@@ -1,3 +1,4 @@
+import { dateKeyInIst } from "@/lib/digi-ai/periods"
 import { validateRetail } from "@/lib/server/retail-validation"
 import { netInvoice } from "@/lib/digivoice/billing"
 import { ownerAccess, inShop } from "@/lib/server/access"
@@ -6,10 +7,26 @@ import { isDeepStrictEqual } from "node:util"
 import { computeBill, lineTotalPaise } from "@/lib/digivoice/billing"
 import {
   UNITS,
+  RETAIL_LEDGER_HEADER,
+  RETAIL_LEDGER_VERSION,
   type AppState,
   type EmailEvent,
   type OrderItem,
 } from "@/lib/digivoice/types"
+
+function supportsLedger(request: Request) {
+  return request.headers.get(RETAIL_LEDGER_HEADER) === RETAIL_LEDGER_VERSION
+}
+
+function containsQuantityCredits(state?: AppState) {
+  return state?.invoices.some(invoice => Array.isArray(invoice?.credits) && invoice.credits.some(credit => credit?.quantityReturn !== undefined))
+}
+
+function refreshForQuantityLedger() {
+  return Response.json({ error: "Reload DigiVoice to use the updated returns ledger." }, {
+    status: 409, headers: { "Cache-Control": "no-store" },
+  })
+}
 
 export async function GET(request: Request) {
   const owner = await ownerAccess(request)
@@ -20,6 +37,7 @@ export async function GET(request: Request) {
     // SMTP can accept a message after the sending browser has disconnected.
     if (row) {
       const state = row.snapshot as AppState
+      if (!supportsLedger(request) && containsQuantityCredits(state)) return refreshForQuantityLedger()
       const receipts =
         await sql`SELECT invoice, recipient, provider_id, created_at FROM digivoice_mail ORDER BY created_at`
       for (const receipt of receipts) {
@@ -170,10 +188,21 @@ export async function PUT(request: Request) {
       return new Response("Another device saved changes.", { status: 409 })
     const prior = previous?.snapshot as AppState | undefined
     const next = snapshot as AppState
+    if (!supportsLedger(request) && (containsQuantityCredits(prior) || containsQuantityCredits(next))) return refreshForQuantityLedger()
     const numbers = new Set<string>(),
       ids = new Set<string>(),
       orders = new Set<string>()
     try {
+      const serverNow = Date.now()
+      const oldCreditCounts = new Map(prior?.invoices.map(bill => [bill.id, bill.credits?.length ?? 0]))
+      for (const bill of next.invoices) {
+        for (const credit of (bill.credits ?? []).slice(oldCreditCounts.get(bill.id) ?? 0)) {
+          if (!credit.quantityReturn) continue
+          const recordedAt = Date.parse(credit.at)
+          if (!Number.isFinite(recordedAt) || Math.abs(serverNow - recordedAt) > 300000 ||
+              dateKeyInIst(new Date(serverNow)) !== dateKeyInIst(credit.at)) throw Error()
+        }
+      }
       validateRetail(next, prior)
       if (!validAssistantRecords(next)) throw Error()
       for (const closing of prior?.closings ?? []) {

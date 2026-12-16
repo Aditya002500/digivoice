@@ -24,7 +24,7 @@ test("exact whole-line request requires literal invoice, product, method and rea
   const { invoice, op } = fixture(0)
   assert.deepEqual(parseVoiceReturn("Hey Digi, Return item " + op.product + " from invoice " + invoice.number + " via UPI because Damaged package"), op)
   for (const request of [
-    "Return 2 litres of milk from invoice INV-23 via upi because damaged",
+    "Return 2 litres milk from invoice INV-23 via upi because damaged",
     "Return item 2 kg Rice from invoice INV-23 via cash because damaged",
     "Return item Rice from invoice INV-23 via bank because damaged",
     "Return item Rice from invoice INV-23 because damaged",

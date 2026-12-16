@@ -19,7 +19,7 @@ import { planSchema, readOnly, type Operation } from "@/lib/digi-ai/voice-tools"
 import { preparePlan } from "@/lib/digi-ai/voice-executor"
 import { parseCsvReport, prepareCsvReport } from "@/lib/digi-ai/csv-reports"
 import { dateKeyInIst } from "@/lib/digi-ai/periods"
-import { hasSavedVoiceReturn, parseVoiceReturn, prepareWholeLineReturn, type VoiceReturnReview } from "@/lib/digi-ai/voice-return"
+import { hasSavedVoiceReturn, parseVoiceReturn, prepareVoiceReturn, type VoiceReturnReview } from "@/lib/digi-ai/voice-return"
 import { voiceRecords } from "@/lib/digi-ai/voice-retrieval"
 import type { AppState, ParsedCommand } from "@/lib/digivoice/types"
 
@@ -495,7 +495,7 @@ export function useVoicePlan(
             throw Error("Shop records changed. Repeat the request.")
           }
           const now = Date.now()
-          const result = prepareWholeLineReturn(snapshot, exactReturn, now)
+          const result = prepareVoiceReturn(snapshot, exactReturn, now)
           setRefundAcknowledgedFor(null)
           setProposal({
             id: crypto.randomUUID(), source: text, original, steps: [exactReturn], before: snapshot,
@@ -584,7 +584,7 @@ export function useVoicePlan(
             )
           steps = planSchema.parse(data.plan)
           if (steps.some(step => step.tool === "return_item")) {
-            throw Error("Give the full invoice number, whole line name, method and reason in a standalone return request. No return was made.")
+            throw Error("Give the full invoice number, exact line name, any quantity, method and reason in a standalone return request. No return was made.")
           }
           if (
             steps.some(

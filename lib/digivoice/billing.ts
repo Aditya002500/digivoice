@@ -1,5 +1,6 @@
 import {dateKeyInIst,periodBounds} from "../digi-ai/periods"
 import type {
+  CreditNote,
   DailySalesPoint,
   Invoice,
   Order,
@@ -62,9 +63,10 @@ export function lineDiscountPaise(linePaise: number, discountPercent: number) {
 }
 
 export function itemDiscountPaise(
-  item: Pick<OrderItem, "discountPercent" | "fixedDiscountPaise" | "billDiscountPercent">,
+  item: Pick<OrderItem, "discountPercent" | "fixedDiscountPaise" | "billDiscountPercent" | "returnTotals">,
   linePaise: number
 ) {
+  if (item.returnTotals) return item.returnTotals.discountPaise
   const base = item.fixedDiscountPaise === undefined
     ? lineDiscountPaise(linePaise, item.discountPercent)
     : Math.min(linePaise, Math.max(0, item.fixedDiscountPaise))
@@ -92,6 +94,12 @@ export function computeBill(items: OrderItem[], taxPercent: number): BillTotals 
   let discount = 0
   let tax = 0
   for (const item of items) {
+    if (item.returnTotals) {
+      subtotal += item.returnTotals.subtotalPaise
+      discount += item.returnTotals.discountPaise
+      tax += item.returnTotals.taxPaise
+      continue
+    }
     const line = lineTotalPaise(
       item.quantity,
       item.unit,
@@ -343,6 +351,7 @@ export function categoryBreakdown(
 }
 
 export function billedLine(item: OrderItem) {
+  if (item.returnTotals) return item.returnTotals.totalPaise
   const net = item.lineTotalPaise - itemDiscountPaise(item, item.lineTotalPaise)
   return net + roundPaise((net * Math.max(0, item.taxPercent)) / 100)
 }
@@ -601,11 +610,118 @@ export function statusLabel(status: Order["status"]) {
   }[status]
 }
 
-export function netInvoice(invoice:Invoice):Invoice {
+/** No sub-gram, sub-millilitre or fractional minimum-count promises. */
+export function physicalUnits(quantity: number, unit: Unit) {
+  const exact = quantity * UNIT_META[unit].factor
+  const rounded = Math.round(exact)
+  if (!Number.isSafeInteger(rounded) || rounded <= 0 || Math.abs(exact - rounded) > 1e-6)
+    throw Error("That quantity is below the supported precision or invalid.")
+  return rounded
+}
+
+function proportional(paise: number, remaining: number, original: number) {
+  if (!Number.isSafeInteger(paise) || paise < 0) throw Error("Invalid original invoice amount.")
+  const d = BigInt(original)
+  return Number((BigInt(2) * BigInt(paise) * BigInt(remaining) + d) / (BigInt(2) * d))
+}
+
+function remainingTotals(item: OrderItem, units: number, original: number, taxPercent: number): BillTotals {
+  const whole = computeBill([item], taxPercent)
+  const discount = proportional(whole.discountPaise, units, original)
+  const taxable = proportional(whole.subtotalPaise - whole.discountPaise, units, original)
+  const tax = proportional(whole.taxPaise, units, original)
+  return { subtotalPaise: discount + taxable, discountPaise: discount, taxPaise: tax, totalPaise: taxable + tax }
+}
+
+function physicalProjection(line: OrderItem, baseUnits: number) {
+  const unit = line.unit === "dozen" && baseUnits % 12 ? "piece" : line.unit
+  return { ...line, unit, quantity: baseUnits / UNIT_META[unit].factor }
+}
+
+/** Slice the immutable sale allocations, in original allocation order, by base-unit offsets. */
+export function allocationSlice(line: OrderItem, stockUnit: Unit, start: number, end: number) {
+  if (!areUnitsCompatible(line.unit, stockUnit) || !line.allocations?.length)
+    throw Error("The original stock allocation cannot be verified.")
+  let cursor = 0
+  const slices: NonNullable<OrderItem["allocations"]> = []
+  for (const row of line.allocations) {
+    const size = physicalUnits(row.quantity, stockUnit)
+    const overlap = Math.min(end, cursor + size) - Math.max(start, cursor)
+    if (overlap > 0) slices.push({ ...row, quantity: overlap / UNIT_META[stockUnit].factor })
+    cursor += size
+  }
+  if (cursor !== physicalUnits(line.quantity, line.unit) || end > cursor)
+    throw Error("The original stock allocation cannot be verified.")
+  return slices
+}
+
+function returnLedger(invoice: Invoice) {
+  const originals = new Map(invoice.items.map(line => [line.id, line]))
+  const consumed = new Map<string, { units: number; stockUnit?: Unit }>()
+  const ids = new Set<string>()
+  const adjustments: { credit: CreditNote; lines: OrderItem[]; amountPaise: number }[] = []
+  for (const credit of invoice.credits ?? []) {
+    if (ids.has(credit.id) || !credit.itemIds.length) throw Error("Invalid credit-note history.")
+    ids.add(credit.id)
+    const q = credit.quantityReturn
+    if (q) {
+      const line = originals.get(q.itemId)
+      const prior = consumed.get(q.itemId)
+      if (!line || !UNIT_META[q.stockUnit] || !areUnitsCompatible(q.stockUnit, line.unit) ||
+          (line.allocationStockUnit && line.allocationStockUnit !== q.stockUnit) ||
+          credit.itemIds.length !== 1 || credit.itemIds[0] !== q.itemId ||
+          !Number.isSafeInteger(q.baseUnits) || q.baseUnits <= 0 ||
+          (prior && prior.stockUnit !== q.stockUnit)) throw Error("Invalid returned quantity history.")
+      const original = physicalUnits(line.quantity, line.unit)
+      const oldUnits = prior?.units ?? 0
+      const newUnits = oldUnits + q.baseUnits
+      if (newUnits > original) throw Error("Return exceeds the original sold quantity.")
+      const before = remainingTotals(line, original - oldUnits, original, invoice.taxPercent)
+      const after = remainingTotals(line, original - newUnits, original, invoice.taxPercent)
+      consumed.set(q.itemId, { units: newUnits, stockUnit: q.stockUnit })
+      adjustments.push({ credit, lines: [physicalProjection(line, q.baseUnits)], amountPaise: before.totalPaise - after.totalPaise })
+    } else {
+      const lines: OrderItem[] = []
+      for (const id of credit.itemIds) {
+        const line = originals.get(id)
+        if (!line || consumed.has(id)) throw Error("Invalid whole-line credit history.")
+        consumed.set(id, { units: physicalUnits(line.quantity, line.unit) })
+        lines.push(line)
+      }
+      adjustments.push({ credit, lines, amountPaise: computeBill(lines, invoice.taxPercent).totalPaise })
+    }
+  }
+  return { consumed, adjustments }
+}
+
+export function creditAdjustments(invoice: Invoice) {
+  return returnLedger(invoice).adjustments
+}
+
+export function returnedPhysicalUnits(invoice: Invoice, itemId: string): number {
+  return returnLedger(invoice).consumed.get(itemId)?.units ?? 0
+}
+
+export function netInvoice(invoice: Invoice): Invoice {
   if (!invoice.credits?.length) return invoice
-  const returned = new Set(invoice.credits.flatMap(c=>c.itemIds))
-  const items = invoice.items.filter(i=>!returned.has(i.id))
-  return {...invoice,items,...computeBill(items,invoice.taxPercent)}
+  const { consumed } = returnLedger(invoice)
+  const items = invoice.items.flatMap(line => {
+    const credit = consumed.get(line.id)
+    if (!credit) return [line]
+    const original = physicalUnits(line.quantity, line.unit)
+    const remaining = original - credit.units
+    if (!remaining) return []
+    const returnTotals = remainingTotals(line, remaining, original, invoice.taxPercent)
+    const stockUnit = credit.stockUnit!
+    const allocations = allocationSlice(line, stockUnit, credit.units, original)
+    const soldCostPaise = allocations.some(row => row.costPaise === undefined) ? undefined :
+      Math.round(allocations.reduce((sum, row) => sum + physicalUnits(row.quantity, stockUnit) * row.costPaise!, 0) / UNIT_META[line.productUnit].factor)
+    return [{
+      ...physicalProjection(line, remaining),
+      allocations, soldCostPaise, lineTotalPaise: returnTotals.subtotalPaise, returnTotals,
+    }]
+  })
+  return { ...invoice, items, ...computeBill(items, invoice.taxPercent) }
 }
 
 // Older receipts may only identify a customer. Allocate those after explicit links.

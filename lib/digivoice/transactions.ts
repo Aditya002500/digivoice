@@ -1,4 +1,5 @@
 import {
+  allocationSlice,
   areUnitsCompatible,
   buildInvoiceNumber,
   computeBill,
@@ -6,6 +7,8 @@ import {
   customerKey,
   invoiceDues,
   netInvoice,
+  physicalUnits,
+  returnedPhysicalUnits,
   qtyLabel,
   recalculateOrder,
   UNIT_META,
@@ -272,7 +275,7 @@ export function allocate(
       .map((b) => {
         if (!left || !b.quantity || b.expiry <= date) return b
         const quantity = Math.min(left, b.quantity)
-        allocations.push({ code: b.code, quantity, costPaise: b.costPaise })
+        allocations.push({ code: b.code, quantity, costPaise: b.costPaise, made: b.made, expiry: b.expiry })
         left = round(left - quantity)
         return { ...b, quantity: round(b.quantity - quantity) }
       })
@@ -291,7 +294,7 @@ export function allocate(
       { invoiceId, reason: "Sale" },
       at
     )
-    return { ...item, costPaise: p.costPaise, soldCostPaise, allocations }
+    return { ...item, costPaise: p.costPaise, soldCostPaise, allocations, allocationStockUnit: p.stockUnit }
   })
   return { state, items: sold }
 }
@@ -435,6 +438,91 @@ export function createInvoiceFor(
   }
 }
 
+/** Record one quantity credit against a saved sale. Never moves money outside the ledger. */
+export function returnQuantity(
+  state: AppState, invoiceId: string, itemId: string, baseUnits: number, reason: string, method: PaymentMethod,
+  options: { at: string; via: Payment["createdVia"] }
+) {
+  const bills = state.invoices.filter(invoice => invoice.id === invoiceId)
+  const bill = bills[0]
+  const lines = bill?.items.filter(item => item.id === itemId)
+  const line = lines?.[0]
+  if (bills.length !== 1 || lines?.length !== 1 || !line || !reason.trim() ||
+      !PAYMENT_METHODS.includes(method) || !Number.isFinite(Date.parse(options.at)) ||
+      !Number.isSafeInteger(baseUnits) || baseUnits <= 0) throw Error("Check return details.")
+  const orders = state.orders.filter(order => order.id === bill.orderId && order.invoiceId === invoiceId && order.status === "FINALIZED")
+  if (orders.length !== 1) throw Error("The original finalized sale could not be verified.")
+  const products = state.products.filter(product => product.id === line.productId)
+  const product = products[0]
+  if (products.length !== 1 || product.unit !== line.productUnit ||
+      !areUnitsCompatible(product.stockUnit, line.unit)) throw Error("The original product or its units changed.")
+  const original = physicalUnits(line.quantity, line.unit)
+  const priorUnits = returnedPhysicalUnits(bill, line.id)
+  if (!netInvoice(bill).items.some(item => item.id === line.id)) throw Error("This invoice line was already returned.")
+  const remaining = original - priorUnits
+  if (baseUnits > remaining) {
+    const displayUnit = line.unit === "dozen" && remaining % 12 ? "piece" : line.unit
+    throw Error("Only " + qtyLabel(remaining / UNIT_META[displayUnit].factor, displayUnit) + " remains on this invoice line.")
+  }
+  // Original stock unit is recorded on new sales; old snapshots can only be
+  // inferred if the existing sale move proves a single compatible stock unit.
+  const saleMoves = (state.stockChanges ?? []).filter(move =>
+    move.invoiceId === bill.id && move.productId === product.id && move.reason === "Sale" && move.after < move.before)
+  const originalStockUnit = line.allocationStockUnit ?? saleMoves[0]?.unit
+  if (!originalStockUnit || originalStockUnit !== product.stockUnit ||
+      !saleMoves.length || saleMoves.some(move => move.unit !== originalStockUnit)) {
+    throw Error("The original stock unit cannot be verified.")
+  }
+  const slices = allocationSlice(line, originalStockUnit, priorUnits, priorUnits + baseUnits)
+  const restored = new Map<string, number>()
+  for (const slice of slices) {
+    if (slice.code === undefined) continue
+    const batch = product.batches?.find(row => row.code === slice.code)
+    // Verifying the lot's recorded dates and cost prevents treating a removed
+    // or reused batch code as the original stock. Legacy opaque lots fail closed.
+    if (!batch || !slice.made || !slice.expiry || batch.made !== slice.made ||
+        batch.expiry !== slice.expiry || batch.costPaise !== slice.costPaise)
+      throw Error("The original stock batch could not be verified. No return was recorded.")
+    restored.set(slice.code, (restored.get(slice.code) ?? 0) + slice.quantity)
+  }
+  const credit: NonNullable<Invoice["credits"]>[number] = {
+    id: id(), at: options.at, reason: reason.trim(), itemIds: [line.id],
+    quantityReturn: { itemId: line.id, baseUnits, stockUnit: originalStockUnit },
+    amountPaise: 0, refundPaise: 0,
+  }
+  const updated = { ...bill, credits: [...(bill.credits ?? []), credit] }
+  const net = netInvoice(updated)
+  credit.amountPaise = netInvoice(bill).totalPaise - net.totalPaise
+  const due = invoiceDues(state.invoices, state.payments).get(bill.id)
+  if (due === undefined || !Number.isSafeInteger(due) ||
+      !Number.isSafeInteger(credit.amountPaise) || credit.amountPaise < 0) throw Error("Unable to validate the return amount.")
+  credit.refundPaise = Math.max(0, credit.amountPaise - Math.max(0, due))
+  if (credit.refundPaise && method === "cash" && state.closings?.some(c => c.date === dateKeyInIst(options.at)))
+    throw Error("Today's cash drawer is closed.")
+  const stocked = change(state, product, {
+    ...product,
+    stock: round(product.stock + baseUnits / UNIT_META[originalStockUnit].factor),
+    batches: product.batches?.map(batch => ({
+      ...batch,
+      quantity: round(batch.quantity + (restored.get(batch.code) ?? 0)),
+    })),
+  }, { invoiceId, reason: "Quantity return · " + credit.reason }, options.at)
+  const refund: Payment = {
+    id: id(), invoiceId, orderId: bill.orderId, refundFor: credit.id, method, createdAt: options.at,
+    customerName: bill.customerName, customerPhone: bill.customerPhone,
+    amountPaise: -credit.refundPaise, createdVia: options.via,
+  }
+  return {
+    ...stocked,
+    payments: credit.refundPaise ? [refund, ...state.payments] : state.payments,
+    invoices: state.invoices.map(row => row.id === invoiceId ? updated : row),
+    orders: state.orders.map(row => row.id === bill.orderId ? {
+      ...row, items: net.items, subtotalPaise: net.subtotalPaise, discountPaise: net.discountPaise,
+      taxPaise: net.taxPaise, totalPaise: net.totalPaise,
+    } : row),
+  }
+}
+
 export function returnLines(
   state: AppState,
   invoiceId: string,
@@ -449,6 +537,8 @@ export function returnLines(
   const items = netInvoice(bill).items.filter((i) => itemIds.includes(i.id))
   if (!items.length || items.length !== itemIds.length)
     throw Error("Select unreturned items.")
+  if (items.some(item => item.returnTotals))
+    throw Error("This line was partially returned. Specify the exact remaining quantity instead.")
   const at = options?.at ?? new Date().toISOString()
   const amountPaise = computeBill(items, bill.taxPercent).totalPaise
   const refundPaise = Math.max(

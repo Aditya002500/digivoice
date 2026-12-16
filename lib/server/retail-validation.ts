@@ -1,20 +1,100 @@
 import { dateKeyInIst } from "../digi-ai/periods"
 import { isDeepStrictEqual as equal } from "node:util"
 import {
-  computeBill,
+  creditAdjustments,
   customerKey,
   invoiceDues,
   netInvoice,
   UNIT_META,
 } from "../digivoice/billing"
-import { validProduct } from "../digivoice/transactions"
-import type { AppState } from "../digivoice/types"
+import { returnQuantity, validProduct } from "../digivoice/transactions"
+import { PAYMENT_METHODS, type AppState } from "../digivoice/types"
+
+/** Compare what PostgreSQL will actually store, omitting only independent
+ * email delivery metadata (GET can reconcile it) and the caller's voice log. */
+function jsonValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function committedRetailSnapshot(state: AppState) {
+  const { voiceLogs: _voiceLogs, emailEvents: _emailEvents, ...retail } = state
+  return jsonValue({
+    ...retail,
+    invoices: retail.invoices.map(({ emailStatus: _emailStatus, ...invoice }) => invoice),
+  })
+}
+
+/** A quantity return is a standalone transition. The owner/revision gate runs
+ * in the caller's transaction, and the stock/paise result must be reproducible
+ * from the locked server snapshot, not from client-supplied movement rows. */
+function validateQuantityWrite(next: AppState, prior?: AppState) {
+  const previous = new Map(prior?.invoices.map(invoice => [
+    invoice.id, invoice.credits?.length ?? 0,
+  ]))
+  const added = next.invoices.flatMap(invoice =>
+    (invoice.credits ?? []).slice(previous.get(invoice.id) ?? 0).map(credit => ({ invoice, credit }))
+  )
+  if (!added.some(({ credit }) => credit.quantityReturn !== undefined)) return false
+  const fail = (): never => { throw Error("Inconsistent quantity return") }
+  if (!prior || added.length !== 1) return fail()
+  const { invoice, credit } = added[0]
+  const quantity = credit.quantityReturn
+  if (!quantity || typeof credit.id !== "string" || !credit.id.trim() ||
+      typeof credit.reason !== "string" || !credit.reason.trim() ||
+      typeof credit.at !== "string" || !Number.isFinite(Date.parse(credit.at)) ||
+      typeof quantity.itemId !== "string" ||
+      !Number.isSafeInteger(quantity.baseUnits) || quantity.baseUnits <= 0 ||
+      credit.itemIds.length !== 1 || credit.itemIds[0] !== quantity.itemId ||
+      !prior.invoices.some(row => row.id === invoice.id) ||
+      prior.invoices.some(row => row.credits?.some(previousCredit => previousCredit.id === credit.id))) {
+    return fail()
+  }
+
+  const refunds = next.payments.filter(payment => payment.refundFor === credit.id)
+  const issued = refunds[0]
+  if (refunds.length > 1 || (issued && (
+      issued.invoiceId !== invoice.id || typeof issued.id !== "string" || !issued.id.trim() ||
+      prior.payments.some(payment => payment.id === issued.id) ||
+      !PAYMENT_METHODS.includes(issued.method) ||
+      (issued.createdVia !== "voice" && issued.createdVia !== "manual")
+  ))) return fail()
+
+  const expected = returnQuantity(prior, invoice.id, quantity.itemId, quantity.baseUnits,
+    credit.reason, issued?.method ?? "upi", { at: credit.at, via: issued?.createdVia ?? "voice" })
+  const generated = expected.invoices.find(row => row.id === invoice.id)?.credits?.at(-1)
+  if (!generated || !generated.quantityReturn) return fail()
+  const generatedRefund = expected.payments.find(payment => payment.refundFor === generated.id)
+  if (Boolean(generatedRefund) !== Boolean(issued)) return fail()
+  const canonical = {
+    ...expected,
+    invoices: expected.invoices.map(row => row.id === invoice.id ? {
+      ...row,
+      credits: [...(row.credits ?? []).slice(0, -1), { ...generated, id: credit.id }],
+    } : row),
+    payments: expected.payments.map(payment => generatedRefund && issued && payment.id === generatedRefund.id ? {
+      ...payment,
+      id: issued.id,
+      refundFor: credit.id,
+    } : payment),
+  }
+  if (!equal(committedRetailSnapshot(next), committedRetailSnapshot(canonical))) return fail()
+  return true
+}
 
 /** Validate append-only receipts and credit notes on optimistic snapshot saves. */
 export function validateRetail(next: AppState, prior?: AppState) {
   const check = (ok: unknown) => {
     if (!ok) throw Error("Inconsistent ledger")
   }
+  // Returned projections may carry authoritative line totals; they may never
+  // be supplied as an issued sale, or injected into a cart to override pricing.
+  check(next.invoices.every(invoice => invoice.items.every(item => item.returnTotals === undefined)))
+  for (const order of next.orders) {
+    if (!order.items.some(item => item.returnTotals !== undefined)) continue
+    const invoice = next.invoices.find(row => row.id === order.invoiceId && row.orderId === order.id)
+    check(order.status === "FINALIZED" && invoice && equal(jsonValue(netInvoice(invoice).items), jsonValue(order.items)))
+  }
+  if (validateQuantityWrite(next, prior)) return
   const changes = next.stockChanges ?? []
   const previous = prior?.stockChanges ?? []
   check(equal(changes.slice(0, previous.length), previous))
@@ -95,7 +175,7 @@ export function validateRetail(next: AppState, prior?: AppState) {
       order &&
         order.status === "FINALIZED" &&
         order.invoiceId === i.id &&
-        equal(order.items, net.items) &&
+        equal(jsonValue(order.items), jsonValue(net.items)) &&
         order.customerName === i.customerName &&
         order.customerPhone === i.customerPhone &&
         order.finalizedAt === i.createdAt &&
@@ -104,7 +184,6 @@ export function validateRetail(next: AppState, prior?: AppState) {
         order.discountPaise === net.discountPaise &&
         order.subtotalPaise === net.subtotalPaise
     )
-    const ids = new Set<string>()
     const moves = changes
       .slice(previous.length)
       .filter((c) => c.invoiceId === i.id)
@@ -136,22 +215,17 @@ export function validateRetail(next: AppState, prior?: AppState) {
         )
       }
     }
-    for (const [n, c] of credits.entries()) {
+    const creditIds = new Set<string>()
+    for (const [n, { credit: c, lines, amountPaise }] of creditAdjustments(i).entries()) {
       check(
         c.id &&
+          !creditIds.has(c.id) &&
           c.reason.trim() &&
           Number.isFinite(Date.parse(c.at)) &&
-          c.itemIds.length > 0
+          c.itemIds.length > 0 &&
+          amountPaise === c.amountPaise
       )
-      for (const id of c.itemIds) {
-        check(!ids.has(id))
-        ids.add(id)
-      }
-      const lines = i.items.filter((item) => c.itemIds.includes(item.id))
-      check(
-        lines.length === c.itemIds.length &&
-          computeBill(lines, i.taxPercent).totalPaise === c.amountPaise
-      )
+      creditIds.add(c.id)
       check(
         Number.isSafeInteger(c.refundPaise) &&
           c.refundPaise >= 0 &&

@@ -1,4 +1,5 @@
 "use client"
+import { RETAIL_LEDGER_HEADER, RETAIL_LEDGER_VERSION } from "@/lib/digivoice/types"
 
 import * as React from "react"
 import Link from "next/link"
@@ -342,7 +343,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
     async function load() {
       try {
         if (shared) {
-          const response = await fetch("/api/workspace", { cache: "no-store" })
+          const response = await fetch("/api/workspace", { cache: "no-store", headers: { [RETAIL_LEDGER_HEADER]: RETAIL_LEDGER_VERSION } })
           if (response.status === 401) throw new Error("Sign in again to open your shop.")
           if (!response.ok) {
             const { error } = await response.json().catch(() => ({}))
@@ -397,7 +398,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
       try {
         while (saved.current !== stateRef.current) {
           const snapshot = stateRef.current
-          const response = await fetch("/api/workspace", { method: "PUT", headers: { "Content-Type": "application/json" },
+          const response = await fetch("/api/workspace", { method: "PUT", headers: { "Content-Type": "application/json", [RETAIL_LEDGER_HEADER]: RETAIL_LEDGER_VERSION },
             body: JSON.stringify({ revision: revision.current, snapshot, owner: workspaceOwner.current }) })
           if (response.status === 401) throw new Error("Sign in again. Export your unsaved changes before leaving.")
           if (response.status === 409) throw new Error("Another device saved first. Export your unsaved changes, then reload the latest records.")
@@ -417,7 +418,7 @@ export function DigiVoiceProvider({ children, shared = false, storageKey = STORA
     const refresh = async () => {
       if (document.hidden || saving.current || saved.current !== stateRef.current) return
       try {
-        const response = await fetch("/api/workspace", { cache: "no-store" })
+        const response = await fetch("/api/workspace", { cache: "no-store", headers: { [RETAIL_LEDGER_HEADER]: RETAIL_LEDGER_VERSION } })
         if (!response.ok) return
         const data = await response.json()
         if (cancelled || saving.current || saved.current !== stateRef.current) return
