@@ -37,6 +37,7 @@ import QueueView from "@/components/digivoice/views/queue"
 import CatalogueView from "@/components/digivoice/views/catalogue"
 import { findInvoiceForNavigation, focusedInvoice, type InvoiceFocus } from "@/lib/digi-ai/invoice-navigation"
 import InvoicesView from "@/components/digivoice/views/invoices"
+import { useVoiceScreen } from "@/components/digivoice/use-voice-screen"
 import { useCustomerFocus } from "@/components/digivoice/use-customer-focus"
 import CustomersView from "@/components/digivoice/views/customers"
 import InsightsView from "@/components/digivoice/views/insights"
@@ -162,6 +163,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
     if (view !== "invoices" && invoiceFocus) releaseInvoiceFocus()
   }, [invoiceFocus, releaseInvoiceFocus, view])
   React.useEffect(() => () => pendingFocus.current?.finish(false), [])
+  const voiceScreen = useVoiceScreen(releaseInvoiceFocus, customerFocus.release)
 
   async function approveAction() {
     let tenders
@@ -455,7 +457,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
             id="app-main"
           >
             <div className={cn("flex flex-col gap-4", voiceOpen && "lg:flex-row lg:items-start")}>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1" ref={voiceScreen.root} data-voice-view={view}>
                 <div className="mb-4 hidden items-end justify-between gap-3 lg:flex">
                   <div>
                     <p className="font-semibold text-[10px] text-muted-foreground uppercase tracking-[0.22em]">
@@ -480,11 +482,11 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
 
                 {view === "dashboard" ? <DashboardView /> : null}
                 {view === "counter" ? <CounterView /> : null}
-                {view === "queue" ? <QueueView /> : null}
-                {view === "catalogue" ? <CatalogueView /> : null}
-                {view === "invoices" ? <InvoicesView focus={invoiceFocus} onDetail={confirmInvoiceDetail} onManualSelection={releaseInvoiceFocus} /> : null}
-                {view === "customers" ? <CustomersView focus={customerFocus.focus} onDetail={customerFocus.confirmDetail} onManualSelection={customerFocus.release} /> : null}
-                {view === "insights" ? <InsightsView /> : null}
+                {view === "queue" ? <QueueView filter={voiceScreen.filters.queue} onVoiceSelectionChange={value => voiceScreen.updateFilter("queue", value)} /> : null}
+                {view === "catalogue" ? <CatalogueView category={voiceScreen.filters.catalogue} onVoiceSelectionChange={value => voiceScreen.updateFilter("catalogue", value)} /> : null}
+                {view === "invoices" ? <InvoicesView manualFilter={voiceScreen.filters.invoices} onVoiceSelectionChange={value => voiceScreen.updateFilter("invoices", value)} focus={invoiceFocus} onDetail={confirmInvoiceDetail} onManualSelection={releaseInvoiceFocus} /> : null}
+                {view === "customers" ? <CustomersView manualFilter={voiceScreen.filters.customers} onVoiceSelectionChange={value => voiceScreen.updateFilter("customers", value)} focus={customerFocus.focus} onDetail={customerFocus.confirmDetail} onManualSelection={customerFocus.release} /> : null}
+                {view === "insights" ? <InsightsView period={voiceScreen.filters.insights} onVoiceSelectionChange={value => voiceScreen.updateFilter("insights", value)} /> : null}
                 {view === "settings" ? <SettingsView /> : null}
               </div>
 
@@ -494,7 +496,7 @@ export function DigiVoiceApp({ authenticated = false }: { authenticated?: boolea
                   className="dv-digi panel order-first h-[calc(100dvh-16rem)] min-h-[19rem] w-full shrink-0 scroll-mt-28 overflow-hidden p-4 lg:sticky lg:top-28 lg:order-last lg:h-[calc(100dvh-8rem)] lg:w-[340px] xl:w-[380px]"
                   ref={voiceRef}
                 >
-                  <DigiAiPanel onClose={() => setVoiceOpen(false)} onOpenInvoice={requestInvoice} onOpenCustomer={customerFocus.open} />
+                  <DigiAiPanel onVoiceScreen={voiceScreen.open} onClose={() => setVoiceOpen(false)} onOpenInvoice={requestInvoice} onOpenCustomer={customerFocus.open} />
                 </section>
               ) : null}
             </div>

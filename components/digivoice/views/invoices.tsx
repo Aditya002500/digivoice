@@ -2,6 +2,7 @@
 import {Settlement} from "../retail"
 
 import * as React from "react"
+import type { InvoiceFilter } from "@/lib/digi-ai/voice-screen"
 import { createPortal } from "react-dom"
 import {
   CheckCheck,
@@ -52,7 +53,6 @@ import type {
 import { PAYMENT_METHODS } from "@/lib/digivoice/types"
 import { cn } from "@/lib/utils"
 
-type InvoiceFilter = "all" | "unsent" | "sent"
 
 const emailTone: Record<EmailStatus, string> = {
   NOT_SENT:
@@ -78,15 +78,16 @@ const emailLabel: Record<EmailStatus, string> = {
 }
 
 export default function InvoicesView({
-  focus, onDetail, onManualSelection,
+  focus, onDetail, onManualSelection, manualFilter, onVoiceSelectionChange: setFilter,
 }: {
   focus: InvoiceFocus | null
   onDetail: (focus: InvoiceFocus, shownId: string | undefined) => void
   onManualSelection: () => void
+  manualFilter: InvoiceFilter
+  onVoiceSelectionChange: (filter: InvoiceFilter) => void
 }) {
   const { state, historyKey, getWorkspaceOwner, notify, requestConfirmation, setView } = useDigiVoice()
   const [manualQuery, setQuery] = React.useState("")
-  const [manualFilter, setFilter] = React.useState<InvoiceFilter>("all")
   const query = focus ? "" : manualQuery
   const filter = focus ? "all" : manualFilter
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
@@ -134,7 +135,7 @@ export default function InvoicesView({
   }, [focus, onDetail, selected?.id])
 
   return (
-    <div className="space-y-4">
+    <div data-voice-selection={filter} className="space-y-4">
       <SectionHeader
         action={
           <div className="flex flex-wrap items-center justify-end gap-2">

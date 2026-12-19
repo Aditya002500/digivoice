@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import type { CustomerFilter } from "@/lib/digi-ai/voice-screen"
 import {
   ChevronDown,
   Download,
@@ -30,7 +31,6 @@ import { useDigiVoice } from "@/lib/digivoice/store"
 import { cn } from "@/lib/utils"
 
 type SortKey = "name" | "billed" | "outstanding" | "last" | "invoices"
-type FilterKey = "all" | "dues" | "repeat" | "new"
 
 const SORTS: { value: SortKey; label: string }[] = [
   { value: "outstanding", label: "Outstanding first" },
@@ -40,7 +40,7 @@ const SORTS: { value: SortKey; label: string }[] = [
   { value: "name", label: "Name A–Z" },
 ]
 
-const FILTERS: { value: FilterKey; label: string }[] = [
+const FILTERS: { value: CustomerFilter; label: string }[] = [
   { value: "all", label: "All customers" },
   { value: "dues", label: "Has dues" },
   { value: "repeat", label: "Repeat buyers" },
@@ -91,16 +91,17 @@ function sortProfiles(profiles: CustomerProfile[], sort: SortKey) {
 }
 
 export default function CustomersView({
-  focus, onDetail, onManualSelection,
+  focus, onDetail, onManualSelection, manualFilter, onVoiceSelectionChange: setFilter,
 }: {
   focus: CustomerFocus | null
   onDetail: (focus: CustomerFocus, key?: string) => void
   onManualSelection: () => void
+  manualFilter: CustomerFilter
+  onVoiceSelectionChange: (filter: CustomerFilter) => void
 }) {
   const { state, historyKey, getWorkspaceOwner, customers, repeatOrder, notify } = useDigiVoice()
   const [manualQuery, setQuery] = React.useState("")
   const [sort, setSort] = React.useState<SortKey>("outstanding")
-  const [manualFilter, setFilter] = React.useState<FilterKey>("all")
   const query = focus ? "" : manualQuery
   const filter = focus ? "all" : manualFilter
   const [selectedKey, setSelectedKey] = React.useState<string | undefined>()
@@ -162,7 +163,7 @@ export default function CustomersView({
   }
 
   return (
-    <div className="space-y-4">
+    <div data-voice-selection={filter} className="space-y-4">
       <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
         {metric("Customers", String(totals.customers), "With a purchase, payment or open cart")}
         {metric("Repeat buyers", String(totals.repeat), "More than one invoice")}
@@ -204,7 +205,7 @@ export default function CustomersView({
                 className={cn(inputClass, "appearance-none pr-8")}
                 onChange={(event) => {
                   if (focus) { setQuery(""); onManualSelection() }
-                  setFilter(event.target.value as FilterKey)
+                  setFilter(event.target.value as CustomerFilter)
                 }}
                 value={filter}
               >

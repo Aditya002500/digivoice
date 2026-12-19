@@ -86,7 +86,10 @@ export const toolSchemas = {
     })
     .strip(),
   generate_bill: z.object({ order: optionalText(120) }).strip(),
-  create_delivery: z.object({ order: requiredText(120) }).strip(),
+  create_delivery: z.object({
+    order: requiredText(120),
+    reviewedOrderId: requiredText(120).optional(),
+  }).strip(),
   update_delivery_status: z
     .object({
       tracking: z
@@ -95,7 +98,10 @@ export const toolSchemas = {
         .regex(
           /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i,
           "Enter a complete tracking number."
-        ),
+        ).optional(),
+      order: z.string().trim().regex(/^ORD-[0-9]{4,12}$/i).optional(),
+      reviewedStage: z.enum(["Placed", "Processing", "Dispatched", "Out for delivery", "Delivered", "Cancelled", "Failed"]).optional(),
+      reviewedEventAt: requiredText(96).optional(),
       to: z.enum([
         "Processing",
         "Dispatched",
@@ -105,7 +111,8 @@ export const toolSchemas = {
         "Failed",
       ]),
     })
-    .strip(),
+    .strip()
+    .refine(args => Boolean(args.order) !== Boolean(args.tracking), "Give one full order or tracking number."),
   record_customer_payment: z
     .object({
       customer: requiredText(120),
@@ -166,6 +173,7 @@ export const actionRequestSchema = z
     tool: z.string().min(1).max(80),
     arguments: z.unknown().optional(),
     confirmed: z.boolean().optional(),
+    preview: z.boolean().optional(),
     expectedRevision: z.number().int().min(0).optional(),
     expectedOwner: z.string().min(1).max(128).nullable().optional(),
   })

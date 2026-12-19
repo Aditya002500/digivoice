@@ -397,10 +397,16 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
         break
       }
       case "edit_product": {
-        const { product: key, price, cost, ...patch } = argumentsOf(op)
+        const { product: key, exactProductId, price, cost, ...patch } = argumentsOf(op)
         if (patch.barcode && !/^\d{8,14}$/.test(patch.barcode))
           throw Error("Barcode must be 8 to 14 digits.")
-        const old = product(s, key)
+        if (exactProductId && (cost !== undefined || Object.keys(patch).some(field => !["category", "minimumStock"].includes(field))))
+          throw Error("That field is not part of an exact catalogue edit.")
+        const old = exactProductId
+          ? one(s.products.filter(p => p.id === exactProductId && p.active && matches(p, key)), key)
+          : product(s, key)
+        if (exactProductId && s.products.some(p => p !== old && p.id === old.id))
+          throw Error("That product record isn't unique.")
         const updated = {
           ...old,
           ...patch,
@@ -419,13 +425,17 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
           ...s,
           products: s.products.map((p) => (p.id === old.id ? updated : p)),
         }
-        results.push(
-          updated.name +
-            " · " +
-            formatINR(updated.pricePaise) +
-            " · " +
-            (updated.active ? "active" : "inactive")
-        )
+        if (exactProductId) {
+          const fields = []
+          if (price !== undefined) fields.push(`Selling price: ${formatINR(old.pricePaise)} → ${formatINR(updated.pricePaise)} per ${updated.unit}`)
+          if (patch.category !== undefined) fields.push(`Category: ${old.category || "Uncategorised"} → ${updated.category}`)
+          if (patch.minimumStock !== undefined) {
+            const prior = old.minimumStock ?? old.reorderLevel
+            fields.push(`Low-stock threshold: ${prior ?? "default"} → ${patch.minimumStock} ${updated.stockUnit}`)
+          }
+          if (!fields.length) throw Error("No supported catalogue field to update.")
+          results.push(updated.name + " · " + fields.join(" · "))
+        } else results.push(updated.name + " · " + formatINR(updated.pricePaise) + " · " + (updated.active ? "active" : "inactive"))
         break
       }
       case "stock": {
@@ -574,8 +584,22 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
       }
       case "cart_item":
       case "discount": {
-        const cart = current(s)
-        const p = op.product ? product(s, op.product) : undefined
+        const namedOrder = op.tool === "cart_item" ? op.order : undefined
+        const cart = namedOrder
+          ? one(s.orders.filter(o => same(o.code, namedOrder)), namedOrder)
+          : current(s)
+        if (namedOrder && (op.tool !== "cart_item" || op.mode !== "add" ||
+            !["DRAFT", "ON_HOLD"].includes(cart.status) ||
+            s.orders.some(o => o !== cart && o.id === cart.id))) {
+          throw Error("That exact cart is closed, ambiguous, or not editable.")
+        }
+        const p = op.product
+          ? (namedOrder
+            ? one(s.products.filter(item => item.active && matches(item, op.product!)), op.product)
+            : product(s, op.product))
+          : undefined
+        if (namedOrder && p && s.products.some(other => other !== p && other.id === p.id))
+          throw Error("That exact product record isn't unique.")
         if (op.tool === "discount") {
           const outcome = applyDiscountAction(
             s,
@@ -666,9 +690,10 @@ export function preparePlan(base: AppState, input: Operation[], nowMs = Date.now
             )
           }
         }
-        results.push(
-          cart.customerName + " · " + formatINR(current(state).totalPaise)
-        )
+        const updated = one(state.orders.filter(order => order.id === cart.id), cart.code)
+        if (namedOrder && op.tool === "cart_item" && p) {
+          results.push(`${cart.code} · Add ${op.quantity} ${op.unit ?? p.unit} of ${p.name} · Cart total ${formatINR(updated.totalPaise)}`)
+        } else results.push(cart.customerName + " · " + formatINR(updated.totalPaise))
         break
       }
 

@@ -2,6 +2,7 @@
 import {Briefing} from "../retail"
 
 import * as React from "react"
+import type { InsightsPeriod } from "@/lib/digi-ai/voice-screen"
 import {
   BadgeIndianRupee,
   BarChart3,
@@ -36,12 +37,11 @@ import {
   shortDate,
   topProducts,
   UNIT_META,
-  type Period,
 } from "@/lib/digivoice/billing"
 import { useDigiVoice, type QueryAnswer } from "@/lib/digivoice/store"
 import { cn } from "@/lib/utils"
 
-const PERIODS: { id: Period; label: string }[] = [
+const PERIODS: { id: InsightsPeriod; label: string }[] = [
   { id: "today", label: "Today" },
   { id: "week", label: "This week" },
   { id: "month", label: "This month" },
@@ -94,7 +94,7 @@ const SUGGESTIONS = [
   "Which category earned the most this month?",
 ]
 
-export default function InsightsView() {
+export default function InsightsView({ period, onVoiceSelectionChange: setPeriod }: { period: InsightsPeriod; onVoiceSelectionChange: (value: InsightsPeriod) => void }) {
   const {
     state,
     todayRevenue,
@@ -103,7 +103,6 @@ export default function InsightsView() {
     answerQuestion,
     setView,
   } = useDigiVoice()
-  const [period, setPeriod] = React.useState<Period>("week")
   const [answer, setAnswer] = React.useState<QueryAnswer | null>(null)
 
   const series = React.useMemo(
@@ -192,7 +191,7 @@ export default function InsightsView() {
   }
 
   return (
-    <div className="space-y-4">
+    <div data-voice-selection={period} className="space-y-4">
       <Briefing full/><SectionHeader
         action={
           <ActionButton onClick={() => setView("invoices")} size="sm" tone="secondary">

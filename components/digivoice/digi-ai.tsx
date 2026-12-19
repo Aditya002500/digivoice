@@ -78,6 +78,11 @@ import { parseCustomerNavigation, type CustomerSelector } from "@/lib/digi-ai/cu
 import { parseInvoiceNavigation } from "@/lib/digi-ai/invoice-navigation"
 import { readStandaloneInvoiceStatus } from "@/lib/digi-ai/invoice-status"
 import { readOrderDeliveryStatus } from "@/lib/digi-ai/order-delivery-status"
+import { parseVoiceScreen, type VoiceScreenTarget } from "@/lib/digi-ai/voice-screen"
+import { namedCartAdd } from "@/lib/digi-ai/named-cart-add"
+import { parseVoiceCatalogueEdit } from "@/lib/digi-ai/voice-catalog-edit"
+import { parseTrackedDeliveryVoice, prepareTrackedDelivery } from "@/lib/digi-ai/tracked-delivery-voice"
+import { voiceHelp } from "@/lib/digi-ai/voice-help"
 import { resolveExactCustomerReport } from "@/lib/digi-ai/browser-reads"
 import { butlerIssue, butlerLanguage, localize, readToolResult, toolResult } from "@/lib/digi-ai/butler-responses"
 import { downloadFile, invoicePdf } from "@/lib/digivoice/invoice-file"
@@ -278,10 +283,12 @@ export function DigiAiPanel({
   onClose,
   onOpenInvoice,
   onOpenCustomer,
+  onVoiceScreen,
 }: {
   onClose: () => void
   onOpenInvoice: (number: string) => Promise<string>
   onOpenCustomer: (selector: CustomerSelector) => Promise<string>
+  onVoiceScreen: (target: VoiceScreenTarget) => Promise<string>
 }) {
   const {
     state,
@@ -291,7 +298,7 @@ export function DigiAiPanel({
     getWorkspaceRevision, getWorkspaceOwner, getWorkspaceSnapshot,
     requestConfirmation, confirmAction, runCommand, waitForWorkspaceSave, lastOutcome, confirmation: storeConfirmation,
     createOrder, switchOrder, clearCart, cancelOrder, undoOrder, redoOrder, holdOrder, markPending, resumeOrder, markReady, setPriority, updateOrderCustomer,
-    registerCustomer, recordExpense, applyCartDiscount, closeDay,
+    registerCustomer, recordExpense, applyCartDiscount, closeDay, view,
     setItemQuantity, removeItem, repeatOrder, updateProduct, updateShop, transact, setView,
   } = useDigiVoice()
   const { setTheme } = useTheme()
@@ -1122,6 +1129,60 @@ export function DigiAiPanel({
         setBusy(false)
         return
       }
+      const examples = livePlanner.proposal ? undefined : voiceHelp(text, view, shared)
+      if (examples) {
+        const message = "Try these commands on this screen. Use your own order or invoice numbers."
+        addAssistant(message, "info", [...examples])
+        void speakText("I listed commands you can try on this screen.", true)
+        setBusy(false)
+        return
+      }
+      const screenTarget = livePlanner.proposal ? undefined : parseVoiceScreen(text, view)
+      if (screenTarget) {
+        const replyScreen = (message: string, tone: ChatEntry["tone"]) => {
+          addAssistant(message, tone)
+          void speakText(message, true)
+        }
+        try {
+          const context = currentButlerContext(butler.current, Date.now())
+          if (context.pending) replyScreen("Answer the previous question before changing screens or tabs.", "info")
+          else if ("error" in screenTarget) replyScreen(screenTarget.error, "info")
+          else replyScreen(await onVoiceScreen(screenTarget), "success")
+        } catch (error) {
+          replyScreen(error instanceof Error ? error.message : "Could not verify the requested screen.", "error")
+        } finally {
+          setBusy(false)
+        }
+        return
+      }
+      if (!livePlanner.proposal && currentButlerContext(butler.current, Date.now()).pending && (namedCartAdd(text) || parseVoiceCatalogueEdit(text))) {
+        addAssistant("Answer the previous question before changing a named cart or catalogue product.", "info")
+        setBusy(false)
+        return
+      }
+      const trackedDelivery = livePlanner.proposal ? undefined : parseTrackedDeliveryVoice(text)
+      if (trackedDelivery) {
+        const review = stampReview()
+        try {
+          if (currentButlerContext(butler.current, Date.now()).pending) {
+            addAssistant("Answer the previous question before changing a tracked delivery.", "info")
+          } else {
+            const result = await prepareTrackedDelivery(trackedDelivery, shared, review)
+            if (!matchesWorkspaceReview(review, readWorkspaceStamp())) {
+              addAssistant("Shop records changed. Ask again to review the delivery.", "info")
+            } else if ("proposal" in result) {
+              modeRef.current = "browser"
+              setPending({ proposal: result.proposal, preview: result.preview, busy: false, review })
+              addAssistant("Review the exact delivery before confirming or cancelling.", "info")
+            } else addAssistant(result.message, "info")
+          }
+        } catch {
+          addAssistant("Could not check the tracked delivery. No change was sent.", "error")
+        } finally {
+          setBusy(false)
+        }
+        return
+      }
       const deliveryStatus = livePlanner.proposal ? undefined : readOrderDeliveryStatus(text, stateRef.current)
       if (deliveryStatus) {
         const context = currentButlerContext(butler.current, Date.now())
@@ -1433,6 +1494,9 @@ export function DigiAiPanel({
       handleResponse,
       onOpenInvoice,
       onOpenCustomer,
+      onVoiceScreen,
+      readWorkspaceStamp,
+      view,
       rag,
       replyButler,
       requestConfirmation,
@@ -1647,11 +1711,17 @@ export function DigiAiPanel({
         return
       }
       if (!proposal) return
+      const privateTracking = proposal.id.startsWith("tracked-delivery-")
+      const respond = (message: string, tone: ChatEntry["tone"]) => {
+        if (!privateTracking) return replyButler(message, tone)
+        addAssistant(message, tone)
+        void speakText(message, true)
+      }
       const language = butler.current?.language ?? "hinglish"
       if (!ok) {
         setPending(null)
         reportResult(proposal, false, {}, "The shop owner cancelled the action.")
-        replyButler(butlerIssue(language, "cancelled"), "info")
+        respond(butlerIssue(language, "cancelled"), "info")
         return
       }
 
@@ -1663,7 +1733,7 @@ export function DigiAiPanel({
         finishTask(task, outcome.ok ? "done" : "error")
         if (outcome.ok) {
           reportResult(proposal, true, outcome.result)
-          replyButler(toolResult(language, proposal.name, outcome.result) ?? localResult(proposal.name, outcome.result), "success")
+          respond(toolResult(language, proposal.name, outcome.result) ?? localResult(proposal.name, outcome.result), "success")
         } else {
           const issue = outcome.code === "revision_conflict" ? "conflict"
             : outcome.code === "storage" ? "database"
@@ -1671,17 +1741,17 @@ export function DigiAiPanel({
             : proposal.name === "record_customer_payment" ? "payment"
             : proposal.name === "generate_bill" ? "invoice" : undefined
           reportResult(proposal, false, {}, outcome.error)
-          replyButler(issue ? butlerIssue(language, issue) : outcome.error, "error")
+          respond(issue ? butlerIssue(language, issue) : outcome.error, "error")
         }
       } catch {
         finishTask(task, "error")
-        replyButler(butlerIssue(language, "network"), "error")
+        respond(butlerIssue(language, "network"), "error")
       } finally {
         confirming.current = false
         setPending(null)
       }
     },
-    [beginTask, executeButlerAction, executeTool, finishTask, readWorkspaceStamp, pending, replyButler, reportResult]
+    [addAssistant, beginTask, executeButlerAction, executeTool, finishTask, readWorkspaceStamp, pending, replyButler, reportResult, speakText]
   )
 
   React.useLayoutEffect(()=>{confirmRef.current=confirmPending},[confirmPending])

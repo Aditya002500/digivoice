@@ -125,6 +125,7 @@ export const operation = z.discriminatedUnion("tool", [
     "Change catalogue name, price, cost, category, aliases, HSN, reorder, seasonal demand, active status or barcode",
     {
       product,
+      exactProductId: z.string().min(1).max(120).optional(),
       name: name.optional(),
       price: price.optional(),
       cost: price.optional(),
@@ -182,6 +183,7 @@ export const operation = z.discriminatedUnion("tool", [
     {
       product,
       mode: z.enum(["add", "set", "remove"]),
+      order: z.string().regex(/^ORD-[0-9]{4,12}$/i).optional(),
       quantity: quantity.optional(),
       unit: unit.optional(),
     }

@@ -153,3 +153,19 @@ Say or type `Reverse advance application on invoice INV-20261216-0001`. If there
 ### Checking a recorded order delivery stage
 
 In Assistant or Commands, ask `Check delivery status for order ORD-1049`. Digi reads the selected shop's exact order and reports its recorded Preparing, Dispatched, or Delivered stage. It does not infer a stage from the active cart, infer delivery from payment, or share the reply with an online speech or planning service. Cancelled orders, conflicting selectors, duplicates and missing or unrecorded stages are reported explicitly. This is separate from live carrier or hosted tracking and changes no records. The lookup accepts standard English, Hindi and Hinglish requests with full order numbers.
+
+### Voice navigation, themes and named carts
+
+Assistant and Commands accept the same local controls. Ask `What can I say?` for examples tailored to the current screen. Open an existing screen by name, or select a real option with `Open Ready orders`, `Open unsent invoices`, `Open repeat customers` or `Open Insights this month`. Use a named option rather than a relative tab index. `Use dark theme`, `Toggle theme`, and `Follow system appearance` read back the browser's applied and saved theme.
+
+To target an order other than the active cart, say `Add 2 kg Basmati Rice and 2 packets of Amul Taaza Milk to order ORD-1049`. The cart review shows the exact code, quantities and product for each addition. The whole basket is validated before any write. Unknown or ambiguous products or orders and incompatible units cancel the whole plan. Confirmation saves the reviewed basket without switching carts or changing inventory. Local draft and on-hold carts are eligible. Cancel, expiry and stale workspace changes never save a reviewed cart plan.
+
+These controls do not require an online planner. Dictation still depends on the selected transcription engine and microphone permissions.
+
+Before confirming a named basket, say `Actually, change Basmati Rice to 3 kg`. The command changes one exact line in the pending review only. It cannot select another cart, and the revised basket still needs confirmation. Unknown or ambiguous lines do not silently revise the original review.
+
+Deterministic catalogue edits: `Set price of Basmati Rice to ₹125.40 per kg`, `Set category of Basmati Rice to Organic grains`, or `Set reorder level of Basmati Rice to 500 g`. The review shows the exact product and old → new value. One exact active product name, saved alias or barcode must match; there is no fuzzy fallback. Reorder edits the field used by low-stock warnings, not physical stock. The operation is not sent to a planner.
+
+`Download invoice summary CSV for this month` (or an explicit supported India-time period) reviews a local aggregate of issued invoices, recorded credits and net billed. It contains no customer identifiers and is not a collections report.
+
+For durable delivery tracking rather than the saved cart stage, see [Voice-managed tracking](./tracked-delivery-voice.md). Creation and stage updates in a signed-in shop use a read-only preview and explicit confirmation.

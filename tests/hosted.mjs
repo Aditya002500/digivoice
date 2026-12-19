@@ -106,13 +106,62 @@ async function mailLink(email, kind) {
     )
     const w = await readWorkspace()
     assert.equal(w.snapshot.invoices.length, 1)
+    const order = w.snapshot.orders.find(entry => entry.id === b.orderId)
+    assert.ok(order?.code)
+    const reviewed = { expectedRevision: w.revision, expectedOwner: w.owner }
+    const tool = async (name, args, flags = {}) => {
+      const [status, body] = await api("POST", "/api/digi-ai/action", {
+        ...reviewed, ...flags, tool: name, arguments: args,
+      })
+      return [status, JSON.parse(body)]
+    }
+    const [previewCode, preview] = await tool("create_delivery", { order: order.code }, { preview: true })
+    assert.equal(previewCode, 200)
+    assert.equal(preview.result.orderId, b.orderId)
+    // Asking twice still yields the same preview because neither call creates a record.
+    assert.equal((await tool("create_delivery", { order: order.code }, { preview: true }))[0], 200)
+    assert.equal((await tool("create_delivery", { order: order.code }, { preview: true, expectedRevision: w.revision + 1 }))[0], 409)
+    assert.equal((await tool("create_delivery", { order: order.code }, { preview: true, expectedOwner: randomUUID() }))[0], 409)
+    assert.equal((await tool("create_delivery", { order: order.code }, { preview: true, confirmed: true }))[0], 400)
+
+    const digi = page.getByRole("region", { name: "Digi" })
+    if (!(await digi.isVisible())) await page.getByRole("button", { name: "Toggle Digi" }).click()
+    const say = async text => {
+      const input = digi.getByPlaceholder("Ask Digi — sales, stock, bills or commands")
+      await input.fill(text)
+      await input.press("Enter")
+    }
+    await say("Create tracking for order " + order.code)
+    await digi.getByText("Create delivery tracking?", { exact: true }).waitFor()
+    // Both review surfaces share confirmation, but the fixture explicitly uses
+    // the matching screen's accessible action. No write on preview alone.
+    assert.equal((await tool("create_delivery", { order: order.code }, { preview: true }))[0], 200)
+    await digi.getByRole("button", { name: "Confirm shop action", exact: true }).click()
+    await digi.getByText(/is tracked for .*Status: Placed/).waitFor()
+    assert.equal((await tool("create_delivery", { order: order.code }, { preview: true }))[0], 409)
+
+    await say("Update tracked delivery for order " + order.code + " to Processing")
+    await digi.getByText("Move delivery to Processing?", { exact: true }).waitFor()
+    const [reviewCode, stage] = await tool("update_delivery_status", { order: order.code, to: "Processing" }, { preview: true })
+    assert.equal(reviewCode, 200)
+    assert.equal(stage.result.current, "Placed")
+    const wrongEvent = new Date(Date.parse(stage.result.eventAt) - 1).toISOString()
+    assert.equal((await tool("update_delivery_status", {
+      tracking: stage.result.tracking, to: "Processing", reviewedStage: "Placed", reviewedEventAt: wrongEvent,
+    }, { confirmed: true }))[0], 409)
+    await say("confirm")
+    await digi.getByText(/moved to Processing/).waitFor()
+    const savedTracking = JSON.parse((await api("GET", "/api/tracking?tracking=" + stage.result.tracking))[1])
+    assert.deepEqual(savedTracking.history.map(entry => entry.status), ["Placed", "Processing"])
+    assert.equal((await readWorkspace()).revision, w.revision)
+    if (await digi.isVisible()) await digi.getByRole("button", { name: "Close Digi" }).click()
+    console.log("PASS exact hosted delivery voice creation and update, read-only preview and stale-event rejection")
     await page
       .getByRole("navigation", { name: "Main", exact: true })
       .getByRole("button", { name: /Order queue/ })
       .click()
     await page.getByLabel("Finalized order").selectOption(b.orderId)
     await page.getByRole("button", { name: "Open or create delivery" }).click()
-    await page.getByRole("button", { name: "Processing", exact: true }).click()
     await page
       .getByRole("button", { name: "Dispatched", exact: true })
       .waitFor()

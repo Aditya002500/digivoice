@@ -44,7 +44,7 @@ import type { Product, Unit } from "@/lib/digivoice/types"
 import { UNITS } from "@/lib/digivoice/types"
 import { cn } from "@/lib/utils"
 
-export default function CatalogueView() {
+export default function CatalogueView({ category, onVoiceSelectionChange: setCategory }: { category: string; onVoiceSelectionChange: (value: string) => void }) {
   const {
     state,
     activeOrder,
@@ -57,7 +57,6 @@ export default function CatalogueView() {
     setView,
   } = useDigiVoice()
   const [query, setQuery] = React.useState("")
-  const [category, setCategory] = React.useState("all")
   const [showAdd, setShowAdd] = React.useState(false)
   const [editingId, setEditingId] = React.useState<string | null>(null)
 
@@ -125,7 +124,7 @@ export default function CatalogueView() {
   }
 
   return (
-    <div className="space-y-4">
+    <div data-voice-selection={category} className="space-y-4">
       <SectionHeader
         action={
           <div className="flex flex-wrap items-center justify-end gap-2">

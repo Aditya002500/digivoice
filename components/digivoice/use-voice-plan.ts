@@ -17,6 +17,8 @@ import {
 } from "@/lib/digi-ai/voice-routing"
 import { planSchema, readOnly, type Operation } from "@/lib/digi-ai/voice-tools"
 import { preparePlan } from "@/lib/digi-ai/voice-executor"
+import { correctNamedCartAdd } from "@/lib/digi-ai/named-cart-add"
+import { parseVoiceCatalogueEdit, prepareVoiceCatalogueEdit } from "@/lib/digi-ai/voice-catalog-edit"
 import { parseCsvReport, prepareCsvReport } from "@/lib/digi-ai/csv-reports"
 import { dateKeyInIst } from "@/lib/digi-ai/periods"
 import { hasSavedVoiceReturn, parseVoiceReturn, prepareVoiceReturn, type VoiceReturnReview } from "@/lib/digi-ai/voice-return"
@@ -39,6 +41,12 @@ type Proposal = {
   advanceReview?: CustomerAdvanceReview
   applicationReview?: AdvanceApplicationReview
   reversalReview?: AdvanceReversalReview
+}
+
+function isPrivateWorkspaceReview(plan: Proposal) {
+  return Boolean(plan.csv || plan.returnReview || plan.advanceReview || plan.applicationReview || plan.reversalReview ||
+    plan.steps.some(step => (step.tool === "cart_item" && step.order) ||
+      (step.tool === "edit_product" && step.exactProductId)))
 }
 
 /** Per shop/profile, per browser. No microphone or cloud activity is triggered by reading preferences. */
@@ -334,6 +342,27 @@ export function useVoicePlan(
             (latest.current.shop.historyKey !== plan.owner || !hasSavedVoiceReturn(saved, plan.returnReview))) {
           throw Error("Could not verify that the return was saved. Check the exact invoice before retrying.")
         }
+        if (latest.current.shop.historyKey !== plan.owner)
+          throw Error("The shop changed before the saved change could be verified.")
+        for (const step of plan.steps) {
+          if (step.tool === "cart_item" && step.order) {
+            const expected = state.orders.find(order => order.code.toUpperCase() === step.order!.toUpperCase())
+            const actual = saved.orders.find(order => order.id === expected?.id)
+            if (!expected || !actual || actual.totalPaise !== expected.totalPaise ||
+                expected.items.length !== actual.items.length ||
+                expected.items.some(line => !actual.items.some(item => item.id === line.id &&
+                  item.productId === line.productId && item.quantity === line.quantity && item.unit === line.unit &&
+                  item.lineTotalPaise === line.lineTotalPaise)))
+              throw Error("The saved cart could not be verified. Check the order before retrying.")
+          }
+          if (step.tool === "edit_product" && step.exactProductId) {
+            const expected = state.products.find(p => p.id === step.exactProductId)
+            const actual = saved.products.find(p => p.id === step.exactProductId)
+            if (!expected || !actual || expected.pricePaise !== actual.pricePaise ||
+                expected.category !== actual.category || expected.minimumStock !== actual.minimumStock)
+              throw Error("The saved product could not be verified. Check Catalogue before retrying.")
+          }
+        }
         const changedShopFields = plan.steps.flatMap((step) =>
           step.tool === "shop_settings"
             ? (Object.keys(step).filter(
@@ -484,7 +513,7 @@ export function useVoicePlan(
         }
       }
       if (plan.returnReview) replyLocal(plan.returnReview.result, "success")
-      else reply(messages.join("\n"), "success")
+      else (isPrivateWorkspaceReview(plan) ? replyLocal : reply)(messages.join("\n"), "success")
     },
     [reply, replyLocal, setTheme]
   )
@@ -492,7 +521,7 @@ export function useVoicePlan(
   const respond = React.useCallback(
     async (approve: boolean) => {
       if (!proposal || lock.current || consumed.current.has(proposal)) return
-      const replyReview = proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview || proposal.reversalReview ? replyLocal : reply
+      const replyReview = isPrivateWorkspaceReview(proposal) ? replyLocal : reply
       if (approve && proposal.advanceReview && advanceAcknowledgedFor !== proposal.id) {
         replyLocal("Confirm that you already received this payment outside DigiVoice before recording it.", "info")
         return
@@ -501,7 +530,7 @@ export function useVoicePlan(
         replyLocal("Before confirming, acknowledge that you already issued this refund outside DigiVoice. No money was sent or recorded.", "info")
         return
       }
-      if (proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview || proposal.reversalReview) consumed.current.add(proposal)
+      if (isPrivateWorkspaceReview(proposal)) consumed.current.add(proposal)
       setAdvanceAcknowledgedFor(null)
       setRefundAcknowledgedFor(null)
       lock.current = true
@@ -530,9 +559,33 @@ export function useVoicePlan(
     async (text: string, parsed: ParsedCommand | undefined, original = text) => {
       if (lock.current) return true
       if (proposal) {
+        const correction = correctNamedCartAdd(text, proposal.steps)
+        if (correction) {
+          if ("error" in correction) replyLocal(correction.error, "info")
+          else {
+            const current = latest.current.shop
+            if (proposal.expires <= Date.now() || current.historyKey !== proposal.owner ||
+                current.getWorkspaceRevision() !== proposal.revision ||
+                current.getWorkspaceSnapshot() !== proposal.before) {
+              consumed.current.add(proposal)
+              setProposal(null)
+              replyLocal("The cart review expired or shop records changed. Repeat the original request.", "info")
+            } else {
+              try {
+                const preview = preparePlan(proposal.before, correction)
+                consumed.current.add(proposal)
+                setProposal({ ...proposal, id: crypto.randomUUID(), steps: correction, preview })
+                replyLocal("Basket review updated. Confirm or cancel; nothing has been added yet.", "info")
+              } catch (error) {
+                replyLocal(error instanceof Error ? error.message : "Could not apply the correction. The previous review is unchanged.", "info")
+              }
+            }
+          }
+          return true
+        }
         const choice = confirmationWord(text)
         if (choice === undefined)
-          (proposal.csv || proposal.returnReview || proposal.advanceReview || proposal.applicationReview || proposal.reversalReview ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
+          (isPrivateWorkspaceReview(proposal) ? replyLocal : reply)("Say confirm or cancel for the displayed plan.", "info")
         else await respond(choice)
         return true
       }
@@ -707,9 +760,10 @@ export function useVoicePlan(
         return true
       }
       if (!parsed) return false
-      const quick = localPlan(text, shop.view)
+      const catalogueEdit = parseVoiceCatalogueEdit(text)
+      const quick = localPlan(text, shop.view, latest.current.resolvedTheme)
       if (
-        !quick &&
+        !catalogueEdit && !quick &&
         !context?.waiting &&
         (enabled === false || !needsPlanning(text, parsed))
       )
@@ -719,7 +773,11 @@ export function useVoicePlan(
       lock.current = true
       setWorking(true)
       try {
-        let steps = quick
+        if (catalogueEdit && context?.waiting) {
+          replyLocal("Answer the previous question before changing a catalogue product.", "info")
+          return true
+        }
+        let steps = catalogueEdit ? prepareVoiceCatalogueEdit(catalogueEdit, snapshot) : quick
         if (!steps) {
           const followUp =
             context?.waiting ||
@@ -754,6 +812,12 @@ export function useVoicePlan(
                 : "Planner access unavailable. Check your sign-in and provider settings."
             )
           steps = planSchema.parse(data.plan)
+          if (steps.some(step => step.tool === "edit_product" && step.exactProductId)) {
+            throw Error("For an exact catalogue edit, name one product and the field to change.")
+          }
+          if (steps.some(step => step.tool === "cart_item" && step.order)) {
+            throw Error("For a named cart, give one full order number in a standalone add request.")
+          }
           if (steps.some(step => step.tool === "return_item")) {
             throw Error("Give the full invoice number, exact line name, any quantity, method and reason in a standalone return request. No return was made.")
           }
@@ -814,12 +878,13 @@ export function useVoicePlan(
         if (steps.every(readOnly)) await execute(plan)
         else {
           setProposal(plan)
-          reply("Review the proposed changes. Say confirm or cancel.", "info")
+          const replyReview = isPrivateWorkspaceReview(plan) ? replyLocal : reply
+          replyReview("Review the proposed changes. Say confirm or cancel.", "info")
         }
         return true
       } catch (error) {
         if (!ctrl.signal.aborted)
-          reply(
+          (catalogueEdit || quick?.some(step => step.tool === "cart_item" && step.order) ? replyLocal : reply)(
             error instanceof Error ? error.message : "Planning failed.",
             "error"
           )

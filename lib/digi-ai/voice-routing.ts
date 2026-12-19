@@ -7,6 +7,7 @@ import {
 import type { ParsedCommand } from "../digivoice/types"
 import { recognizeButler } from "./butler-knowledge"
 import { stripWakePhrase } from "./wake"
+import { namedCartAdd } from "./named-cart-add"
 
 const VIEWS: Record<(typeof VOICE_VIEWS)[number], string[]> = {
   dashboard: ["dashboard", "home", "overview", "डैशबोर्ड", "होम"],
@@ -315,7 +316,8 @@ function invoiceDocument(text: string): Operation[] | null {
 
 export function localPlan(
   raw: string,
-  activeView?: string
+  activeView?: string,
+  resolvedTheme?: string
 ): Operation[] | null {
   const text = stripWakePhrase(raw)
     .replace(/[.!?।]+$/, "")
@@ -340,6 +342,8 @@ export function localPlan(
     })
     return parsed.success ? [parsed.data] : clarification("Specify a positive payment amount with up to two decimal places.")
   }
+  const named = namedCartAdd(text)
+  if (named) return named
   if (compoundRequest(text)) return null
   const document = invoiceDocument(latinDigits(text))
   if (document) return document
@@ -367,21 +371,29 @@ export function localPlan(
     if (view) return [{ tool: "navigate", view }]
   }
 
+  if (/^(?:(?:toggle|flip) (?:the )?(?:theme|appearance|(?:dark|light) mode)|theme (?:badlo|badal do)|(?:थीम|रंग) (?:बदलो|बदल दो))$/iu.test(text)) {
+    if (resolvedTheme !== "dark" && resolvedTheme !== "light")
+      return clarification("The current appearance is not ready. Say use dark or use light theme.")
+    return [{ tool: "set_theme", theme: resolvedTheme === "dark" ? "light" : "dark" }]
+  }
   const themeText = text
     .toLowerCase()
     .replace(
-      /^(?:set|switch|change|turn on|use|enable|follow)(?: the)?(?: theme)?(?: to)?\s+/,
+      /^(?:set|switch|change|turn on|use|enable|follow)(?: the)?(?: (?:theme|appearance))?(?: to)?\s+/,
       ""
     )
     .replace(
       /(?:\s+(?:on|kar do|karo|kar|चालू करो|कर दो|करो|अपनाओ|follow karo))+$/,
       ""
     )
-    .replace(/\s+(?:mode|theme|मोड|थीम)$/, "")
+    .replace(/^(?:theme|appearance|थीम)\s+/, "")
+    .replace(/\s+(?:mode|theme|appearance|setting|मोड|थीम)$/, "")
   const themes: Record<string, "dark" | "light" | "system"> = {
     dark: "dark",
     light: "light",
     system: "system",
+    "device default": "system",
+    "system default": "system",
     डार्क: "dark",
     लाइट: "light",
     सिस्टम: "system",

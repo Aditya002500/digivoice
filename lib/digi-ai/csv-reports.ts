@@ -1,10 +1,11 @@
+import { netInvoice } from "../digivoice/billing"
 import type { AppState } from "../digivoice/types"
-import { dateKeyInIst, PERIOD_LABEL, salesForPeriod } from "./periods"
+import { dateKeyInIst, periodBounds, PERIOD_LABEL, salesForPeriod } from "./periods"
 import type { Period } from "./types"
 
 export type CsvReportRequest =
   | { report: "inventory" }
-  | { report: "sales"; period: Period }
+  | { report: "sales" | "invoice-summary"; period: Period }
 
 const periodByPhrase = new Map<string, Period>([
   ["today", "today"], ["aaj", "today"], ["आज", "today"],
@@ -25,6 +26,15 @@ export function parseCsvReport(text: string): CsvReportRequest | { message: stri
       /^(?:इन्वेंटरी|स्टॉक) (?:की )?(?:csv|सीएसवी) डाउनलोड करो$/u.test(input)) {
     return { report: "inventory" }
   }
+  const invoice = /^(?:please )?(?:download|export) (?:the )?invoice summary(?: (?:as|to))? csv(?: for (.+))?$/u.exec(input)
+  const invoiceHinglish = /^(.+?) (?:ka )?invoice summary csv (?:download karo|nikalo)$/u.exec(input)
+  const invoiceHindi = /^(.+?) (?:का )?बिल सारांश (?:csv|सीएसवी) डाउनलोड करो$/u.exec(input)
+  if (invoice || invoiceHinglish || invoiceHindi) {
+    const requested = invoice?.[1] ?? invoiceHinglish?.[1] ?? invoiceHindi?.[1]
+    const period = requested ? periodByPhrase.get(requested) : undefined
+    return period ? { report: "invoice-summary", period } :
+      { message: "Choose an invoice issue period: today, yesterday, this week, this month, or all time (India time)." }
+  }
   const english = /^(?:please )?(?:download|export) (?:the )?sales(?: report)?(?: (?:as|to))? csv(?: for (.+))?$/u.exec(input)
   const colloquial = /^(.+?) (?:ki )?sales(?: report)? csv (?:download karo|nikalo)$/u.exec(input)
   const hindi = /^(.+) की बिक्री (?:csv|सीएसवी) डाउनलोड करो$/u.exec(input)
@@ -34,7 +44,7 @@ export function parseCsvReport(text: string): CsvReportRequest | { message: stri
   if (english || colloquial || hindi) {
     return { message: "Choose a sales period: today, yesterday, this week, this month, or all time (India time)." }
   }
-  return { message: "Only standalone local Inventory CSV and Sales CSV downloads are supported. Try “Download inventory CSV” or “Download sales CSV for today”." }
+  return { message: "Only standalone local Inventory, Sales and Invoice Summary CSV downloads are supported. Try “Download inventory CSV” or “Download invoice summary CSV for today”." }
 }
 
 // Preserve CSV separators, embedded quotes and line endings while keeping
@@ -53,7 +63,7 @@ function numeric(value: number, paise = false) {
   return String(value)
 }
 
-export function prepareCsvReport(state: Pick<AppState, "products" | "orders">, request: CsvReportRequest, now = Date.now()) {
+export function prepareCsvReport(state: Pick<AppState, "products" | "orders"> & Partial<Pick<AppState, "invoices">>, request: CsvReportRequest, now = Date.now()) {
   if (request.report === "inventory") {
     const rows = state.products.filter(product => product.active).map(product => [
       csvText(product.id), csvText(product.name), csvText(product.unit), numeric(product.pricePaise, true),
@@ -63,6 +73,39 @@ export function prepareCsvReport(state: Pick<AppState, "products" | "orders">, r
       filename: "inventory.csv",
       description: "Inventory CSV · " + rows.length + " active products · local download only",
       body: ["product_id,name,unit,price_paise,stock,stock_unit", ...rows, ""].join("\r\n"),
+    }
+  }
+  if (request.report === "invoice-summary") {
+    if (!state.invoices) throw Error("Invoice records are unavailable in this shop.")
+    const nowDate = new Date(now)
+    if (!Number.isFinite(nowDate.getTime())) throw Error("The report date is unavailable.")
+    const { startMs, endMs } = periodBounds(request.period, now)
+    const seen = new Set<string>()
+    let issued = 0
+    let credited = 0
+    let net = 0
+    for (const invoice of state.invoices) {
+      const at = Date.parse(invoice.createdAt)
+      if (!Number.isFinite(at)) throw Error("An invoice has an invalid issue date. Check Billing before downloading.")
+      if (at > now || (startMs !== undefined && at < startMs) || (endMs !== undefined && at >= endMs)) continue
+      if (!invoice.id || seen.has(invoice.id)) throw Error("Invoice records are not unique. Check Billing before downloading.")
+      seen.add(invoice.id)
+      const total = invoice.totalPaise
+      const currentNet = netInvoice(invoice).totalPaise
+      if (![total, currentNet].every(amount => Number.isSafeInteger(amount) && amount >= 0) || currentNet > total)
+        throw Error("Invoice amounts could not be verified. Check Billing before downloading.")
+      issued += total
+      credited += total - currentNet
+      net += currentNet
+    }
+    const day = dateKeyInIst(nowDate)
+    return {
+      filename: "invoice-summary-" + request.period + ".csv",
+      description: "Invoice Summary CSV · " + PERIOD_LABEL[request.period] + " (issued in India time; reviewed " + day + ") · " +
+        seen.size + " invoices · issued totals, recorded credits and net billed (not receipts) · no customer records · local download only",
+      body: "invoice_issue_period,reviewed_ist_date,invoice_count,issued_total_paise,recorded_credits_paise,net_billed_paise\r\n" +
+        [request.period, day, seen.size, numeric(issued, true), numeric(credited, true), numeric(net, true)].join(",") + "\r\n",
+      istDay: day,
     }
   }
   const orders = salesForPeriod(state.orders, request.period, now)

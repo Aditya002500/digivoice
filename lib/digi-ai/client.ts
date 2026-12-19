@@ -427,6 +427,7 @@ export async function runTool(input: {
   tool: string
   arguments: Record<string, unknown>
   confirmed?: boolean
+  preview?: boolean
   expectedRevision?: number
   expectedOwner?: string | null
 }) {

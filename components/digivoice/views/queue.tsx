@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import type { QueueFilter } from "@/lib/digi-ai/voice-screen"
 import {
   ArrowRight,
   Check,
@@ -59,9 +60,8 @@ function waitedLabel(minutes: number) {
   return rest ? `${hours}h ${rest}m` : `${hours}h`
 }
 
-export default function QueueView() {
+export default function QueueView({ filter, onVoiceSelectionChange: setFilter }: { filter: QueueFilter; onVoiceSelectionChange: (value: QueueFilter) => void }) {
   const { state, activeCarts, pendingCount, setView } = useDigiVoice()
-  const [filter, setFilter] = React.useState("all")
 
   const priorities = pendingByPriority(state.orders)
   const readyCount = activeCarts.filter((order) => order.status === "READY").length
@@ -98,7 +98,7 @@ export default function QueueView() {
   }))
 
   return (
-    <div className="space-y-4">
+    <div data-voice-selection={filter} className="space-y-4">
       <SectionHeader
         action={
           <ActionButton onClick={() => setView("counter")} size="sm" tone="secondary">
@@ -149,7 +149,7 @@ export default function QueueView() {
             className="max-w-none"
             items={items}
             label="Queue filters"
-            onChange={setFilter}
+            onChange={value => { if (value === "all" || value === "urgent" || value === "high" || value === "ready" || value === "hold") setFilter(value) }}
             value={filter}
           />
           <p className="mt-2 px-1 text-[11px] text-muted-foreground">

@@ -68,7 +68,7 @@ export async function POST(request: Request) {
   if (!parsed.success) {
     return failure("", "The tool request is not valid.", 400)
   }
-  const { tool, arguments: rawArguments, confirmed, expectedRevision, expectedOwner } =
+  const { tool, arguments: rawArguments, confirmed, preview, expectedRevision, expectedOwner } =
     parsed.data
 
   if (!isToolName(tool)) {
@@ -82,8 +82,12 @@ export async function POST(request: Request) {
   const args = argsResult.data as Record<string, unknown>
   const write = isWriteTool(tool)
   const snapshotWrite = SNAPSHOT_WRITES.has(tool)
+  if (preview && (confirmed || !["create_delivery", "update_delivery_status"].includes(tool))) {
+    return failure(tool, "That delivery preview is not available.", 400)
+  }
+  const mutate = write && !preview
 
-  if (write && confirmed !== true) {
+  if (mutate && confirmed !== true) {
     return failure(tool, "This action needs explicit confirmation.", 400, {
       code: "confirmation_required",
     })
@@ -101,7 +105,7 @@ export async function POST(request: Request) {
     // Serialize writes to this workspace with the normal snapshot saver. In
     // particular, delivery creation must resolve its target against the
     // reviewed snapshot, not a concurrently changed set of orders.
-    const [row] = write
+    const [row] = mutate
       ? await sql`SELECT revision, snapshot FROM digivoice_workspace WHERE id = 1 FOR UPDATE`
       : await sql`SELECT revision, snapshot FROM digivoice_workspace WHERE id = 1`
     const revision: number = row?.revision ?? 0
@@ -109,13 +113,10 @@ export async function POST(request: Request) {
     const state = normalizeAppState(
       (row?.snapshot as AppState | undefined) ?? emptyState()
     )
-    const deliveries = (
-      await sql`
-        SELECT tracking, order_id, history FROM deliveries ORDER BY tracking
-      `
-    ) as unknown as DeliveryRecord[]
-
     if (!write) {
+      const deliveries = (await sql`
+        SELECT tracking, order_id, history FROM deliveries ORDER BY tracking
+      `) as unknown as DeliveryRecord[]
       const result = runReadTool(tool, args, { state, deliveries })
       return Response.json(
         { ok: true, tool, result, revision },
@@ -124,35 +125,49 @@ export async function POST(request: Request) {
     }
 
     if (tool === "create_delivery") {
-      const orderResult = resolveOrder(state, String(args.order))
-      if (!orderResult.ok) {
-        return failure(tool, orderResult.message, 404, {
-          code: orderResult.code,
-        })
+      const strict = Boolean(preview || args.reviewedOrderId)
+      let order
+      if (strict) {
+        const code = String(args.order).toUpperCase()
+        const matches = /^ORD-[0-9]{4,12}$/.test(code)
+          ? state.orders.filter(entry => entry.code.toUpperCase() === code)
+          : []
+        if (matches.length !== 1 ||
+            state.orders.filter(entry => entry.id === matches[0].id).length !== 1) {
+          return failure(tool, "Give one unique full order number from this shop.", 404)
+        }
+        order = matches[0]
+        if (args.reviewedOrderId && args.reviewedOrderId !== order.id) return conflict(revision)
+      } else {
+        const orderResult = resolveOrder(state, String(args.order))
+        if (!orderResult.ok) {
+          return failure(tool, orderResult.message, 404, { code: orderResult.code })
+        }
+        order = orderResult.value
       }
-      if (orderResult.value.status !== "FINALIZED") {
-        return failure(
-          tool,
-          "Save and finalize the bill before creating a delivery.",
-          409
-        )
+      if (!row || order.status !== "FINALIZED") {
+        return failure(tool, "Save and finalize the bill before creating a delivery.", 409)
       }
-      await sql`
-        INSERT INTO deliveries(order_id) VALUES (${orderResult.value.id})
+      if (preview) {
+        const [existing] = await sql`SELECT tracking FROM deliveries WHERE order_id = ${order.id}`
+        if (existing) return failure(tool, "This order already has tracking. No new tracking was created.", 409)
+        return Response.json({ ok: true, tool, revision, result: { order: order.code, orderId: order.id } }, { headers: NO_STORE })
+      }
+      const [created] = (await sql`
+        INSERT INTO deliveries(order_id) VALUES (${order.id})
         ON CONFLICT DO NOTHING
-      `
-      const [record] = (await sql`
-        SELECT tracking, order_id, history FROM deliveries
-        WHERE order_id = ${orderResult.value.id}
+        RETURNING tracking, order_id, history
       `) as unknown as DeliveryRecord[]
-      if (!record) {
-        return failure(tool, "The delivery could not be created.", 503)
-      }
+      if (!created && strict) return failure(tool, "Tracking already exists. Review the delivery again.", 409)
+      const record = created ?? ((await sql`
+        SELECT tracking, order_id, history FROM deliveries WHERE order_id = ${order.id}
+      `) as unknown as DeliveryRecord[])[0]
+      if (!record) return failure(tool, "The delivery could not be created.", 503)
       return Response.json(
         {
           ok: true,
           tool,
-          result: deliveryResult(record, orderResult.value),
+          result: deliveryResult(record, order),
           revision,
         },
         { headers: NO_STORE }
@@ -160,24 +175,49 @@ export async function POST(request: Request) {
     }
 
     if (tool === "update_delivery_status") {
-      const tracking = String(args.tracking)
       const to = String(args.to)
-      const [record] = (await sql`
-        SELECT tracking, order_id, history FROM deliveries
-        WHERE tracking = ${tracking}::uuid
+      if (args.order && !preview) return failure(tool, "Review this delivery before updating it by order number.", 400)
+      const orderSelector = args.order
+        ? state.orders.filter(entry => entry.code.toUpperCase() === String(args.order).toUpperCase())
+        : null
+      if (orderSelector && (orderSelector.length !== 1 ||
+          state.orders.filter(entry => entry.id === orderSelector[0].id).length !== 1)) {
+        return failure(tool, "Give one unique full order number from this shop.", 404)
+      }
+      const records = (orderSelector ? await sql`
+        SELECT tracking, order_id, history FROM deliveries WHERE order_id = ${orderSelector[0].id}
+      ` : await sql`
+        SELECT tracking, order_id, history FROM deliveries WHERE tracking = ${String(args.tracking)}::uuid
       `) as unknown as DeliveryRecord[]
-      if (!record) {
-        return failure(tool, "No delivery found for that tracking number.", 404, {
+      const [record] = records
+      const tracking = record?.tracking
+      if (!record || !tracking || records.length !== 1) {
+        return failure(tool, "No unique delivery found for that order or tracking number.", 404, {
           code: "not_found",
         })
       }
-      const current = record.history.at(-1)?.status ?? "Placed"
+      const latest = record.history.at(-1)
+      const current = latest?.status ?? "Placed"
+      const hasReview = args.reviewedStage !== undefined || args.reviewedEventAt !== undefined
+      if (hasReview && (args.reviewedStage !== current || !args.reviewedEventAt || args.reviewedEventAt !== latest?.at)) {
+        return failure(tool, "Delivery changed since review. Look it up again.", 409)
+      }
       if (!nextStatuses(current).includes(to as DeliveryStatus)) {
         return failure(
           tool,
           `This delivery cannot move from ${current} to ${to}.`,
           409
         )
+      }
+      if (preview) {
+        const order = state.orders.find(entry => entry.id === record.order_id)
+        if (!row || !latest?.at || !order) {
+          return failure(tool, "This delivery could not be verified against a saved order.", 409)
+        }
+        return Response.json({
+          ok: true, tool, revision,
+          result: { tracking: record.tracking, order: order.code, current, eventAt: latest.at, to },
+        }, { headers: NO_STORE })
       }
       const [updated] = (await sql`
         UPDATE deliveries
@@ -186,6 +226,7 @@ export async function POST(request: Request) {
         )
         WHERE tracking = ${tracking}::uuid
           AND history->-1->>'status' = ${current}
+          AND history->-1->>'at' = ${latest?.at ?? ''}
         RETURNING tracking, order_id, history
       `) as unknown as DeliveryRecord[]
       if (!updated) {
@@ -254,5 +295,5 @@ export async function POST(request: Request) {
       },
       { headers: NO_STORE }
     )
-  }, write).catch(storageFailure)
+  }, mutate).catch(storageFailure)
 }
