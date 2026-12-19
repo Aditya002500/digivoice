@@ -140,7 +140,7 @@ test("Dictated advance stays editable in Commands and cancellation records nothi
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: value }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: value }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

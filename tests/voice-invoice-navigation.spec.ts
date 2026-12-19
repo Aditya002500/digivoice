@@ -112,7 +112,7 @@ test("Commands executes reviewed browser dictation but refuses removed and dupli
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

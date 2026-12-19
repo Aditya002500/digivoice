@@ -169,3 +169,9 @@ Deterministic catalogue edits: `Set price of Basmati Rice to ₹125.40 per kg`, 
 `Download invoice summary CSV for this month` (or an explicit supported India-time period) reviews a local aggregate of issued invoices, recorded credits and net billed. It contains no customer identifiers and is not a collections report.
 
 For durable delivery tracking rather than the saved cart stage, see [Voice-managed tracking](./tracked-delivery-voice.md). Creation and stage updates in a signed-in shop use a read-only preview and explicit confirmation.
+
+### Live browser dictation
+
+With browser speech recognition, DigiVoice displays interim words as the browser reports them, replaces revised words in place, and submits only one fully final single-turn result. Commands keeps the final text in the editable draft. Closing Digi or hiding the tab discards the session. An interim-only result, an error, or an oversized final result does not run a command. When the default microphone uses recording-based Whisper, supported browsers also offer **Use live dictation**; the browser may process that audio online. Whisper retains its existing record-then-transcribe behavior.
+
+Voice navigation and exact operational requests use deterministic rules and current, verified shop data. The optional planner can handle phrasing outside those rules, but tool choices are schema-checked and consequential actions remain reviewed. Generated answers still wait for grounding checks; this release does not stream unverified model text into chat.

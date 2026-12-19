@@ -304,7 +304,7 @@ test("Digi dictation executes confirmed inventory and payment writes exactly onc
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: phrases.shift() }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: phrases.shift() }], { isFinal: true })] })
             this.onend?.()
           }, 20)
         }

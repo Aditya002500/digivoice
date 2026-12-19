@@ -62,7 +62,7 @@ test("typed and dictated turns share the same grounded reply and spoken text", a
       start() {
         setTimeout(() => {
           this.onresult?.({
-            results: [[{ transcript: "Cart ka total kitna hai" }]],
+            results: [Object.assign([{ transcript: "Cart ka total kitna hai" }], { isFinal: true })],
           })
           this.onend?.()
         }, 0)

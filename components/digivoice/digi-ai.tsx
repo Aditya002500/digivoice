@@ -117,8 +117,10 @@ type PendingAction = {
 
 interface Recognition {
   lang: string
+  continuous: boolean
+  interimResults: boolean
   onresult:
-    | ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
+    | ((event: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void)
     | null
   onerror: ((event: { error: string }) => void) | null
   onend: (() => void) | null
@@ -337,6 +339,12 @@ export function DigiAiPanel({
   const [recording, setRecording] = React.useState(false)
   const [transcribing, setTranscribing] = React.useState(false)
   const [browserListening, setBrowserListening] = React.useState(false)
+  const [liveTranscript, setLiveTranscript] = React.useState("")
+  const [browserDictationAvailable, setBrowserDictationAvailable] = React.useState(false)
+  React.useEffect(() => {
+    const capabilities = window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }
+    setBrowserDictationAvailable(Boolean(capabilities.SpeechRecognition || capabilities.webkitSpeechRecognition))
+  }, [])
   const voicePreferences = useBrowserVoicePreferences(historyKey)
   const { current: readVoicePreferences } = voicePreferences
   const soundOn = voicePreferences.preferences.spoken
@@ -823,6 +831,7 @@ export function DigiAiPanel({
     recognition?.abort()
     setRecording(false)
     setBrowserListening(false)
+    setLiveTranscript("")
     setTranscribing(false)
   }, [])
   React.useEffect(() => {
@@ -1557,20 +1566,37 @@ export function DigiAiPanel({
     if (voiceSession.current || recognitionRef.current) return
     const session = new Engine()
     session.lang = "en-IN"
+    // One utterance per interaction. Interim captions are never actionable.
+    session.continuous = false
+    session.interimResults = true
+    let heardInterim = false
+    const finishListening = () => {
+      recognitionRef.current = null
+      setBrowserListening(false)
+      setLiveTranscript("")
+    }
     session.onresult = (event) => {
-      const text = Array.from(event.results, (result) => result[0].transcript)
-        .join(" ")
-        .trim()
-      if (text && recognitionRef.current === session) {
-        recognitionRef.current = null
-        setBrowserListening(false)
-        void deliverTranscript(text)
+      if (recognitionRef.current !== session) return
+      const rows = Array.from(event.results)
+      const text = rows.map(result => result[0]?.transcript ?? "").join(" ").trim()
+      // Result lists revise and sometimes remove partial words. Replace rather
+      // than append so a provisional quantity can never survive a correction.
+      if (!rows.length || rows.some(row => row.isFinal !== true)) {
+        if (text) heardInterim = true
+        setLiveTranscript(text.length > 512 ? text.slice(0, 512) + "…" : text)
+        return
       }
+      if (!text) return
+      finishListening()
+      if (text.length > 512) {
+        setMessageError("That recording was too long for one command. Nothing ran. Try a shorter instruction.")
+        return
+      }
+      void deliverTranscript(text)
     }
     session.onerror = ({ error }) => {
       if (recognitionRef.current !== session) return
-      recognitionRef.current = null
-      setBrowserListening(false)
+      finishListening()
       if (["network","service-not-allowed","language-not-supported"].includes(error) && !document.hidden && typeof MediaRecorder !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function") {
         preferDevice.current = true
         retryDevice.current()
@@ -1580,17 +1606,17 @@ export function DigiAiPanel({
     }
     session.onend = () => {
       if (recognitionRef.current !== session) return
-      recognitionRef.current = null
-      setBrowserListening(false)
+      finishListening()
+      if (heardInterim) setMessageError("Dictation ended before the words were final. Nothing ran. Try again or type the command.")
     }
     try {
       recognitionRef.current = session
+      setLiveTranscript("")
       setBrowserListening(true)
       session.start()
       setMessageError("")
     } catch {
-      recognitionRef.current = null
-      setBrowserListening(false)
+      finishListening()
       setMessageError("Browser dictation could not start. Check microphone permissions.")
     }
   }, [deliverTranscript, browserListening, stopBrowserDictation])
@@ -1869,6 +1895,14 @@ export function DigiAiPanel({
           </button>
         ))}
       </div>
+      {browserDictationAvailable && Boolean(onlineVoice?.stt || (engine?.ok && engine.whisper?.available)) && !modeLocked ? (
+        <button type="button" className="min-h-9 w-fit shrink-0 rounded-lg px-2 text-xs font-medium underline underline-offset-4 hover:text-primary-text focus-visible:ring-2 disabled:opacity-60"
+          disabled={pending?.busy}
+          title="Shows partial words while you speak. Your browser may process audio online."
+          onClick={startBrowserDictation}>
+          Use live dictation
+        </button>
+      ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col gap-3">
           <div
             ref={historyRef}
@@ -2328,11 +2362,18 @@ export function DigiAiPanel({
                 listening
                 onStop={() => void toggleRecording()}
               />
-              {recording ? (
+              {browserListening ? (
+                <div className="pb-2" aria-label="Live dictation preview">
+                  <p className="text-[10px] font-medium text-muted-foreground">
+                    {liveTranscript ? "Live preview · not final" : "Live dictation · waiting for speech"}
+                  </p>
+                  {liveTranscript && <p className="mt-1 max-h-16 overflow-auto break-words text-xs">{liveTranscript}</p>}
+                </div>
+              ) : (
                 <p className="pb-2 text-center text-[10px] text-muted-foreground/80">
                   Listening… tap stop when you finish (20 seconds max).
                 </p>
-              ) : null}
+              )}
             </div>
           ) : commandsMode ? (
             <form

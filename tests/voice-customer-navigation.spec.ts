@@ -119,7 +119,7 @@ test("Commands keeps dictated Customer 360 navigation editable and refuses incom
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: value }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: value }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

@@ -137,7 +137,7 @@ test("Commands keeps a dictated reversal editable, can cancel it, and leaves dec
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: value }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: value }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

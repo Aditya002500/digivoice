@@ -171,7 +171,7 @@ test("Commands refuses missing, duplicate and partial targets, then records a di
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: value }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: value }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

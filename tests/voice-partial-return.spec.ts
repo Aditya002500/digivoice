@@ -185,7 +185,7 @@ test("dictated partial return waits for Commands review; cancelling changes no r
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: text }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: text }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

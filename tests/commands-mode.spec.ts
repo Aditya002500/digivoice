@@ -17,7 +17,7 @@ test("Commands reviews dictated audio as editable text before mutating the share
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: "add 9 kg rice" }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: "add 9 kg rice" }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

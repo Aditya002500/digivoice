@@ -8,7 +8,7 @@ test("dictate a named cart basket, review it, and use theme without editing the 
       value: class {
         onresult?: (e: unknown) => void
         onend?: () => void
-        start() { setTimeout(() => { this.onresult?.({ results: [[{ transcript: value }]] }); this.onend?.() }, 30) }
+        start() { setTimeout(() => { this.onresult?.({ results: [Object.assign([{ transcript: value }], { isFinal: true })] }); this.onend?.() }, 30) }
         abort() {}
       },
     })

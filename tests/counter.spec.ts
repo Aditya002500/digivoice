@@ -154,7 +154,7 @@ test("microphone dictation executes Hey Digi command", async ({
         start() {
           setTimeout(() => {
             this.onresult?.({
-              results: [[{ transcript: "Hey Digi, new order for Meera" }]],
+              results: [Object.assign([{ transcript: "Hey Digi, new order for Meera" }], { isFinal: true })],
             })
             this.onend?.()
           }, 10)

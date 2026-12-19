@@ -170,7 +170,7 @@ test("Commands reviews dictated sales CSV and downloads one IST day of aggregate
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }

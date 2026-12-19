@@ -140,7 +140,7 @@ test("Commands cancels a reviewed allocation and refuses use beyond the exact cu
         onend?: () => void
         start() {
           setTimeout(() => {
-            this.onresult?.({ results: [[{ transcript: value }]] })
+            this.onresult?.({ results: [Object.assign([{ transcript: value }], { isFinal: true })] })
             this.onend?.()
           }, 30)
         }
