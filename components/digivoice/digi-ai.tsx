@@ -1132,7 +1132,7 @@ export function DigiAiPanel({
       const examples = livePlanner.proposal ? undefined : voiceHelp(text, view, shared)
       if (examples) {
         const message = "Try these commands on this screen. Use your own order or invoice numbers."
-        addAssistant(message, "info", [...examples])
+        addAssistant(message + "\n\n" + examples.map(example => "• " + example).join("\n"), "info")
         void speakText("I listed commands you can try on this screen.", true)
         setBusy(false)
         return

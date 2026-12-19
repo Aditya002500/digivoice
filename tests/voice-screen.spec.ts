@@ -35,7 +35,7 @@ test("Assistant and Commands actually select tabs and filters without shop write
   await expect(page.getByRole("button", { name: "This month", exact: true })).toHaveAttribute("aria-pressed", "true")
   await expect(history).toContainText("Showing Insights · This month.")
   await run(page, "What can I say?")
-  await expect(history.getByText("Download sales CSV for today", { exact: true })).toBeVisible()
+  await expect(history.getByText(/Download sales CSV for today/)).toBeVisible()
   await run(page, "Show unknown category")
   await expect(history).toContainText("Name one exact category shown in Catalogue.")
   await expect(page.getByRole("button", { name: "This month", exact: true })).toHaveAttribute("aria-pressed", "true")
