@@ -77,6 +77,7 @@ import { currentButlerContext, type ButlerContext } from "@/lib/digi-ai/butler-c
 import { parseCustomerNavigation, type CustomerSelector } from "@/lib/digi-ai/customer-navigation"
 import { parseInvoiceNavigation } from "@/lib/digi-ai/invoice-navigation"
 import { readStandaloneInvoiceStatus } from "@/lib/digi-ai/invoice-status"
+import { readOrderDeliveryStatus } from "@/lib/digi-ai/order-delivery-status"
 import { resolveExactCustomerReport } from "@/lib/digi-ai/browser-reads"
 import { butlerIssue, butlerLanguage, localize, readToolResult, toolResult } from "@/lib/digi-ai/butler-responses"
 import { downloadFile, invoicePdf } from "@/lib/digivoice/invoice-file"
@@ -1118,6 +1119,20 @@ export function DigiAiPanel({
         } else {
           await livePlanner.route(text, undefined, original ?? display)
         }
+        setBusy(false)
+        return
+      }
+      const deliveryStatus = livePlanner.proposal ? undefined : readOrderDeliveryStatus(text, stateRef.current)
+      if (deliveryStatus) {
+        const context = currentButlerContext(butler.current, Date.now())
+        const language = butlerLanguage(text, context.language)
+        const message = localize(language, context.pending ? [
+          "Answer the previous question before checking a delivery.",
+          "Delivery dekhne se pehle pichhle sawaal ka jawaab dein.",
+          "डिलीवरी देखने से पहले पिछले सवाल का जवाब दें।",
+        ] : deliveryStatus)
+        addAssistant(message, "info")
+        void speakText(message, true)
         setBusy(false)
         return
       }

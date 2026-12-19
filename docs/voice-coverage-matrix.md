@@ -149,3 +149,7 @@ Hosted fixture: `node --import tsx tests/hosted-advance-application.mts` with th
 ### Reversing an advance application
 
 Say or type `Reverse advance application on invoice INV-20261216-0001`. If there are multiple live applications, specify the full ID shown by Digi: append `application APPLICATION-ID` to the command. Review the amount restored to the customer advance balance and the increased invoice due before confirming. No receipt, refund or transfer is created. A return is a separate action and is only available after all live applications on the invoice are reversed. Workspaces with reversals require retail ledger client version 5; version 4 is still compatible until a reversal is recorded.
+
+### Checking a recorded order delivery stage
+
+In Assistant or Commands, ask `Check delivery status for order ORD-1049`. Digi reads the selected shop's exact order and reports its recorded Preparing, Dispatched, or Delivered stage. It does not infer a stage from the active cart, infer delivery from payment, or share the reply with an online speech or planning service. Cancelled orders, conflicting selectors, duplicates and missing or unrecorded stages are reported explicitly. This is separate from live carrier or hosted tracking and changes no records. The lookup accepts standard English, Hindi and Hinglish requests with full order numbers.
